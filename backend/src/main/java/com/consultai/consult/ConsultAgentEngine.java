@@ -1,0 +1,496 @@
+package com.consultai.consult;
+
+import com.consultai.common.AppException;
+import com.consultai.config.AppProperties;
+import com.consultai.crypto.SecretSanitizer;
+import com.consultai.llm.LlmConfigEntity;
+import com.consultai.logging.CallLogEntry;
+import com.consultai.logging.CallLogRepository;
+import com.fasterxml.jackson.core.type.TypeReference;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import dev.langchain4j.agent.tool.ToolExecutionRequest;
+import dev.langchain4j.agent.tool.ToolSpecification;
+import dev.langchain4j.data.message.AiMessage;
+import dev.langchain4j.data.message.ChatMessage;
+import dev.langchain4j.data.message.ToolExecutionResultMessage;
+import dev.langchain4j.data.message.UserMessage;
+import dev.langchain4j.model.chat.StreamingChatModel;
+import dev.langchain4j.model.chat.request.ChatRequest;
+import dev.langchain4j.model.chat.response.ChatResponse;
+import dev.langchain4j.model.chat.response.StreamingChatResponseHandler;
+import dev.langchain4j.model.output.TokenUsage;
+import org.springframework.stereotype.Component;
+
+import java.nio.file.Path;
+import java.time.OffsetDateTime;
+import java.time.ZoneOffset;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
+import java.util.UUID;
+import java.util.function.Consumer;
+import java.util.concurrent.CancellationException;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicBoolean;
+
+/**
+ * Controlled {@link StreamingChatModel} Agent loop supporting read-only tools, iteration cap wrap-up,
+ * cancellation, citation tracking, and per-turn request-scoped call logging.
+ */
+@Component
+public class ConsultAgentEngine {
+
+    private static final long SINGLE_TURN_TIMEOUT_MS = 125_000L;
+    private static final int MAX_RESULT_SUMMARY_CHARS = 180;
+    private static final int MAX_ERROR_CHARS = 500;
+    private static final TypeReference<Map<String, Object>> MAP_TYPE = new TypeReference<>() {};
+
+    public record AskContext(
+            UUID userId,
+            UUID projectId,
+            UUID conversationId,
+            LlmConfigEntity config,
+            String plainApiKey,
+            boolean deepThinking
+    ) {
+    }
+
+    public record AgentRunResult(
+            String answerText,
+            List<ToolTraceItem> toolTrace,
+            List<FileCitation> citations,
+            boolean cancelled
+    ) {
+    }
+
+    public interface AgentEventListener {
+        void onToolEvent(ToolTraceItem item);
+
+        default void onClearDraft(ToolTraceItem thoughtStep) {
+        }
+
+        void onDelta(String text);
+    }
+
+    private final CodeToolExecutor toolExecutor;
+    private final ConversationContextPruner pruner;
+    private final CallLogRepository callLogRepository;
+    private final ObjectMapper objectMapper;
+    private final int maxIterations;
+
+    public ConsultAgentEngine(
+            CodeToolExecutor toolExecutor,
+            ConversationContextPruner pruner,
+            CallLogRepository callLogRepository,
+            ObjectMapper objectMapper,
+            AppProperties properties
+    ) {
+        this.toolExecutor = toolExecutor;
+        this.pruner = pruner;
+        this.callLogRepository = callLogRepository;
+        this.objectMapper = objectMapper;
+        this.maxIterations = Math.max(1, properties.getAgentMaxIterations());
+    }
+
+    public AgentRunResult run(
+            StreamingChatModel model,
+            Path projectRoot,
+            String projectName,
+            String projectOverview,
+            List<MessageEntity> history,
+            String question,
+            AskContext ctx,
+            AtomicBoolean cancelled,
+            AgentEventListener listener
+    ) {
+        return run(
+                model, projectRoot, projectName, projectOverview,
+                null, true, history, question, ctx, cancelled, listener
+        );
+    }
+
+    public AgentRunResult run(
+            StreamingChatModel model,
+            Path projectRoot,
+            String projectName,
+            String projectOverview,
+            String projectSystemPrompt,
+            boolean canViewCode,
+            List<MessageEntity> history,
+            String question,
+            AskContext ctx,
+            AtomicBoolean cancelled,
+            AgentEventListener listener
+    ) {
+        List<ChatMessage> messages = new ArrayList<>();
+        messages.add(pruner.buildSystemPrompt(projectName, projectOverview, projectSystemPrompt, canViewCode));
+        messages.addAll(pruner.pruneHistory(history));
+        messages.add(UserMessage.from(question));
+
+        List<ToolSpecification> toolSpecs = toolExecutor.toolSpecifications();
+        List<ToolTraceItem> toolTrace = new ArrayList<>();
+        CitationCollector citationCollector = new CitationCollector();
+        StringBuilder answerBuilder = new StringBuilder();
+        int stepCounter = 0;
+
+        if (ctx.deepThinking() && !cancelled.get()) {
+            int step = ++stepCounter;
+            listener.onToolEvent(new ToolTraceItem(step, "thought", "制定源码核查计划", "running", null));
+            List<ChatMessage> planningMessages = new ArrayList<>(messages);
+            planningMessages.add(UserMessage.from("针对刚才的问题，列出最多三项需要用源码核实的具体事项。只列核查目标，暂不作答。"));
+            StringBuilder planText = new StringBuilder();
+            ChatResponse plan = invokeStreamingTurn(model, planningMessages, List.of(), ctx, cancelled,
+                    ignored -> {}, planText);
+            if (cancelled.get()) {
+                return new AgentRunResult("", List.of(), List.of(), true);
+            }
+            String checklist = plan != null && plan.aiMessage() != null && plan.aiMessage().text() != null
+                    ? plan.aiMessage().text() : planText.toString();
+            messages.add(AiMessage.from("待核查事项：" + truncate(checklist, 1200)));
+            messages.add(UserMessage.from("结合原问题逐项核查上述事项，交叉验证关键调用和边界条件，再给出回答。"));
+            ToolTraceItem planned = new ToolTraceItem(step, "thought", "制定源码核查计划", "done", "开始核查工程实现");
+            toolTrace.add(planned);
+            listener.onToolEvent(planned);
+        }
+
+        for (int iter = 0; iter < maxIterations; iter++) {
+            if (cancelled.get()) {
+                return new AgentRunResult(answerBuilder.toString(), List.copyOf(toolTrace), citationCollector.toCitations(), true);
+            }
+
+            StringBuilder turnText = new StringBuilder();
+            ChatResponse response = invokeStreamingTurn(
+                    model, messages, toolSpecs, ctx, cancelled, listener::onDelta, turnText
+            );
+            if (cancelled.get()) {
+                answerBuilder.append(turnText);
+                return new AgentRunResult(answerBuilder.toString(), List.copyOf(toolTrace), citationCollector.toCitations(), true);
+            }
+
+            AiMessage aiMessage = response != null ? response.aiMessage() : null;
+            if (aiMessage == null || !aiMessage.hasToolExecutionRequests()) {
+                String finalChunk = emitMissingFallbackText(turnText, aiMessage, listener);
+                answerBuilder.append(finalChunk);
+                return new AgentRunResult(answerBuilder.toString(), List.copyOf(toolTrace), citationCollector.toCitations(), false);
+            }
+
+            // If the LLM emitted intermediate prose before invoking tools, fold it into the collapsed
+            // thought trace and instruct listeners to clear the temporary answer draft.
+            if (!turnText.isEmpty() && !turnText.toString().isBlank()) {
+                stepCounter++;
+                ToolTraceItem thoughtStep = new ToolTraceItem(
+                        stepCounter,
+                        "thought",
+                        "阶段性分析",
+                        "done",
+                        truncate(turnText.toString().trim(), 400)
+                );
+                toolTrace.add(thoughtStep);
+                listener.onClearDraft(thoughtStep);
+            }
+
+            messages.add(aiMessage);
+
+            for (ToolExecutionRequest req : aiMessage.toolExecutionRequests()) {
+                if (cancelled.get()) {
+                    return new AgentRunResult(answerBuilder.toString(), List.copyOf(toolTrace), citationCollector.toCitations(), true);
+                }
+
+                stepCounter++;
+                String toolName = req.name();
+                Map<String, Object> args = parseArgs(req.arguments());
+                String argsSummary = summarizeArgs(toolName, args);
+
+                listener.onToolEvent(new ToolTraceItem(stepCounter, toolName, argsSummary, "running", null));
+
+                String toolResult;
+                String status = "done";
+                String resultSummary;
+                try {
+                    toolResult = executeSingleTool(projectRoot, toolName, args, citationCollector);
+                    resultSummary = summarizeResult(toolResult);
+                } catch (Exception ex) {
+                    status = "error";
+                    String msg = ex.getMessage() != null ? ex.getMessage() : ex.getClass().getSimpleName();
+                    toolResult = "工具执行失败：" + msg;
+                    resultSummary = summarizeResult(toolResult);
+                }
+
+                ToolTraceItem doneItem = new ToolTraceItem(stepCounter, toolName, argsSummary, status, resultSummary);
+                toolTrace.add(doneItem);
+                listener.onToolEvent(doneItem);
+
+                messages.add(ToolExecutionResultMessage.from(req, toolResult));
+            }
+        }
+
+        if (cancelled.get()) {
+            return new AgentRunResult(answerBuilder.toString(), List.copyOf(toolTrace), citationCollector.toCitations(), true);
+        }
+
+        // Reached maxIterations: force final answer with ZERO tool specifications
+        messages.add(UserMessage.from(
+                "[系统提示] 工具调用次数已达上限（" + maxIterations
+                        + " 轮），请立即停止调用任何工具，仅基于目前已读取的代码信息给出回答，并明确说明信息可能不完整。"
+        ));
+        StringBuilder wrapupText = new StringBuilder();
+        ChatResponse finalResp = invokeStreamingTurn(
+                model, messages, List.of(), ctx, cancelled, listener::onDelta, wrapupText
+        );
+        AiMessage finalAi = finalResp != null ? finalResp.aiMessage() : null;
+        String finalChunk = emitMissingFallbackText(wrapupText, finalAi, listener);
+        answerBuilder.append(finalChunk);
+
+        return new AgentRunResult(
+                answerBuilder.toString(),
+                List.copyOf(toolTrace),
+                citationCollector.toCitations(),
+                cancelled.get()
+        );
+    }
+
+    private ChatResponse invokeStreamingTurn(
+            StreamingChatModel model,
+            List<ChatMessage> messages,
+            List<ToolSpecification> toolSpecs,
+            AskContext ctx,
+            AtomicBoolean cancelled,
+            Consumer<String> onDelta,
+            StringBuilder turnTextBuffer
+    ) {
+        long startNs = System.nanoTime();
+        CompletableFuture<ChatResponse> future = new CompletableFuture<>();
+
+        ChatRequest.Builder reqBuilder = ChatRequest.builder().messages(messages);
+        if (toolSpecs != null && !toolSpecs.isEmpty()) {
+            reqBuilder.toolSpecifications(toolSpecs);
+        }
+
+        model.chat(reqBuilder.build(), new StreamingChatResponseHandler() {
+            @Override
+            public void onPartialResponse(String partialResponse) {
+                if (cancelled.get() || partialResponse == null || partialResponse.isEmpty()) {
+                    return;
+                }
+                turnTextBuffer.append(partialResponse);
+                onDelta.accept(partialResponse);
+            }
+
+            @Override
+            public void onCompleteResponse(ChatResponse completeResponse) {
+                future.complete(completeResponse);
+            }
+
+            @Override
+            public void onError(Throwable error) {
+                future.completeExceptionally(error);
+            }
+        });
+
+        try {
+            ChatResponse response = awaitWithCancellation(future, cancelled, startNs);
+            TokenUsage usage = response != null ? response.tokenUsage() : null;
+            Integer promptTokens = usage != null ? usage.inputTokenCount() : null;
+            Integer completionTokens = usage != null ? usage.outputTokenCount() : null;
+            recordCallLog(ctx, promptTokens, completionTokens, elapsedMs(startNs), "SUCCESS", null);
+            return response;
+        } catch (CancellationException ex) {
+            recordCallLog(ctx, null, null, elapsedMs(startNs), "FAILED", "已取消生成");
+            return null;
+        } catch (ExecutionException ex) {
+            Throwable cause = ex.getCause() != null ? ex.getCause() : ex;
+            String safeErr = truncate(SecretSanitizer.sanitize(extractReason(cause), ctx.plainApiKey()), MAX_ERROR_CHARS);
+            recordCallLog(ctx, null, null, elapsedMs(startNs), "FAILED", safeErr);
+            throw new IllegalStateException(safeErr, cause);
+        } catch (Exception ex) {
+            String safeErr = truncate(SecretSanitizer.sanitize(extractReason(ex), ctx.plainApiKey()), MAX_ERROR_CHARS);
+            recordCallLog(ctx, null, null, elapsedMs(startNs), "FAILED", safeErr);
+            throw new IllegalStateException(safeErr, ex);
+        }
+    }
+
+    private ChatResponse awaitWithCancellation(
+            CompletableFuture<ChatResponse> future,
+            AtomicBoolean cancelled,
+            long startNs
+    ) throws ExecutionException, InterruptedException {
+        while (true) {
+            if (cancelled.get()) {
+                future.cancel(true);
+                throw new CancellationException("Cancelled");
+            }
+            try {
+                return future.get(200, TimeUnit.MILLISECONDS);
+            } catch (TimeoutException ignored) {
+                if (elapsedMs(startNs) > SINGLE_TURN_TIMEOUT_MS) {
+                    future.cancel(true);
+                    throw new IllegalStateException("模型响应超时");
+                }
+            }
+        }
+    }
+
+    private void recordCallLog(
+            AskContext ctx,
+            Integer promptTokens,
+            Integer completionTokens,
+            long latencyMs,
+            String status,
+            String error
+    ) {
+        callLogRepository.insert(new CallLogEntry(
+                UUID.randomUUID(),
+                "ASK",
+                ctx.userId(),
+                ctx.projectId(),
+                ctx.conversationId(),
+                ctx.config().id(),
+                ctx.config().modelName(),
+                ctx.config().protocol(),
+                promptTokens,
+                completionTokens,
+                latencyMs,
+                status,
+                error,
+                OffsetDateTime.now(ZoneOffset.UTC)
+        ));
+    }
+
+    private String emitMissingFallbackText(
+            StringBuilder streamedBuffer,
+            AiMessage aiMessage,
+            AgentEventListener listener
+    ) {
+        if (!streamedBuffer.isEmpty()) {
+            return streamedBuffer.toString();
+        }
+        if (aiMessage != null && aiMessage.text() != null && !aiMessage.text().isEmpty()) {
+            listener.onDelta(aiMessage.text());
+            return aiMessage.text();
+        }
+        return "";
+    }
+
+    private String executeSingleTool(
+            Path projectRoot,
+            String toolName,
+            Map<String, Object> args,
+            CitationCollector citationCollector
+    ) {
+        return switch (toolName) {
+            case "list_dir" -> toolExecutor.listDir(
+                    projectRoot,
+                    asString(args.get("path")),
+                    asInteger(args.get("depth"))
+            );
+            case "read_file" -> {
+                ProjectFileViewDto view = toolExecutor.readFile(
+                        projectRoot,
+                        asString(args.get("path")),
+                        asInteger(args.get("startLine")),
+                        asInteger(args.get("endLine"))
+                );
+                if (!view.binary() && view.totalLines() > 0 && view.endLine() >= view.startLine()) {
+                    citationCollector.recordRead(view.path(), view.startLine(), view.endLine());
+                }
+                yield toolExecutor.formatReadFileForTool(view);
+            }
+            case "search_code" -> toolExecutor.searchCode(
+                    projectRoot,
+                    asString(args.get("pattern")),
+                    asString(args.get("glob"))
+            );
+            default -> throw AppException.badRequest("UNKNOWN_TOOL", "未知只读工具: " + toolName);
+        };
+    }
+
+    private Map<String, Object> parseArgs(String rawJson) {
+        if (rawJson == null || rawJson.isBlank()) {
+            return Map.of();
+        }
+        try {
+            Map<String, Object> parsed = objectMapper.readValue(rawJson, MAP_TYPE);
+            return parsed != null ? parsed : Map.of();
+        } catch (Exception ex) {
+            return Map.of();
+        }
+    }
+
+    private String summarizeArgs(String toolName, Map<String, Object> args) {
+        return switch (toolName) {
+            case "search_code" -> {
+                String pattern = asString(args.get("pattern"));
+                String glob = asString(args.get("glob"));
+                yield "pattern=\"" + (pattern != null ? pattern : "") + "\""
+                        + (glob != null && !glob.isBlank() ? ", glob=\"" + glob + "\"" : "");
+            }
+            case "read_file" -> {
+                String path = asString(args.get("path"));
+                Integer s = asInteger(args.get("startLine"));
+                Integer e = asInteger(args.get("endLine"));
+                String lines = (s != null || e != null)
+                        ? " (" + (s != null ? s : 1) + "-" + (e != null ? e : "...") + ")"
+                        : "";
+                yield "path=\"" + (path != null ? path : "") + "\"" + lines;
+            }
+            case "list_dir" -> {
+                String path = asString(args.get("path"));
+                Integer depth = asInteger(args.get("depth"));
+                yield "path=\"" + (path != null && !path.isBlank() ? path : ".") + "\""
+                        + (depth != null ? ", depth=" + depth : "");
+            }
+            default -> args.toString();
+        };
+    }
+
+    private String summarizeResult(String text) {
+        if (text == null || text.isBlank()) {
+            return "空";
+        }
+        String firstLine = text.replace("\r", "").split("\n", 2)[0];
+        return truncate(firstLine, MAX_RESULT_SUMMARY_CHARS);
+    }
+
+    private String asString(Object val) {
+        return val != null ? String.valueOf(val) : null;
+    }
+
+    private Integer asInteger(Object val) {
+        if (val instanceof Number n) {
+            return n.intValue();
+        }
+        if (val instanceof String s && !s.isBlank()) {
+            try {
+                return Integer.parseInt(s.trim());
+            } catch (NumberFormatException ignored) {
+            }
+        }
+        return null;
+    }
+
+    private long elapsedMs(long startNs) {
+        return Math.max(1L, (System.nanoTime() - startNs) / 1_000_000L);
+    }
+
+    private String extractReason(Throwable ex) {
+        Throwable cur = ex;
+        String msg = ex.getMessage();
+        while (cur.getCause() != null && cur.getCause() != cur) {
+            cur = cur.getCause();
+            if (cur.getMessage() != null && !cur.getMessage().isBlank()) {
+                msg = cur.getMessage();
+            }
+        }
+        return msg != null && !msg.isBlank() ? msg : ex.getClass().getSimpleName();
+    }
+
+    private String truncate(String val, int maxLen) {
+        if (val == null || val.length() <= maxLen) {
+            return val;
+        }
+        return val.substring(0, maxLen) + "...";
+    }
+}

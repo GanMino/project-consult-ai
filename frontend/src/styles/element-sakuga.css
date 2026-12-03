@@ -1,0 +1,162 @@
+/* ============ Element Plus Sakuga 深度换肤与工程可读性边界 ============ */
+:root {
+  --el-color-primary: var(--sk-pri);
+  --el-color-primary-light-3: var(--sk-soft);
+  --el-color-primary-dark-2: var(--sk-pri-hover);
+  --el-color-success: var(--ok-ink);
+  --el-color-warning: var(--warn-ink);
+  --el-color-danger: var(--err-ink);
+  --el-color-info: var(--info-ink);
+  --el-bg-color: var(--panel);
+  --el-bg-color-page: var(--page);
+  --el-bg-color-overlay: var(--panel);
+  --el-text-color-primary: var(--sk-ink);
+  --el-text-color-regular: var(--sk-ink);
+  --el-text-color-secondary: var(--muted);
+  --el-border-color: var(--line);
+  --el-border-color-light: var(--line);
+  --el-fill-color-blank: var(--sk-input-bg);
+  --el-fill-color-light: var(--panel-alt);
+  --el-border-radius-base: var(--sk-r-sm);
+  --el-font-family: var(--font-body);
+}
+
+/* 外层漫画面板与主控件 */
+.sk-panel {
+  background: var(--panel);
+  border: var(--sk-bw-sm) solid var(--sk-ink);
+  border-radius: var(--sk-r);
+  box-shadow: var(--sk-sh);
+}
+
+.sk-panel-sm {
+  background: var(--panel);
+  border: var(--sk-bw-sm) solid var(--sk-ink);
+  border-radius: var(--sk-r-sm);
+  box-shadow: var(--sk-sh-sm);
+}
+
+/* 按钮弹性质感 */
+.el-button {
+  font-weight: 800;
+  border-width: 2px;
+  border-radius: var(--sk-r-sm);
+  transition: transform 0.14s var(--sk-ease), box-shadow 0.14s, background-color 0.14s;
+}
+
+.el-button:not(.is-disabled):active {
+  transform: translate(1px, 1px) scale(0.98);
+}
+
+.el-button--primary {
+  border-color: var(--sk-ink);
+  box-shadow: 3px 3px 0 var(--sk-soft);
+}
+
+.el-button--primary:hover:not(.is-disabled) {
+  transform: translate(-1px, -1px);
+  box-shadow: 4px 5px 0 var(--sk-soft);
+}
+
+/* 输入框与选择器 */
+.el-input__wrapper,
+.el-textarea__inner,
+.el-select__wrapper {
+  background-color: var(--sk-input-bg);
+  border-radius: var(--sk-r-sm);
+  box-shadow: 0 0 0 2px var(--line) inset;
+  color: var(--sk-ink);
+}
+
+.el-input__wrapper.is-focus,
+.el-textarea__inner:focus,
+.el-select__wrapper.is-focused {
+  box-shadow: 0 0 0 2.5px var(--sk-pri) inset;
+}
+
+/* 后台高密度表格：外框 Sakuga，内部细分隔线保障高可读性 */
+.sk-table-wrap {
+  background: var(--panel);
+  border: var(--sk-bw-sm) solid var(--sk-ink);
+  border-radius: var(--sk-r);
+  box-shadow: var(--sk-sh);
+  overflow: hidden;
+}
+
+.sk-table-wrap .el-table {
+  --el-table-border-color: var(--line);
+  --el-table-header-bg-color: var(--panel-alt);
+  --el-table-tr-bg-color: var(--panel);
+  --el-table-row-hover-bg-color: var(--panel-alt);
+  --el-table-text-color: var(--sk-ink);
+  --el-table-header-text-color: var(--sk-ink);
+}
+
+/* 状态徽章 */
+.sk-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 9px;
+  border-radius: 6px;
+  font-size: 12px;
+  font-weight: 700;
+  border: 1.5px solid var(--line);
+}
+
+.sk-badge.is-ok {
+  background: var(--sk-tone-ok-bg);
+  color: var(--ok-ink);
+}
+
+.sk-badge.is-running {
+  background: var(--sk-tone-blue-bg);
+  color: var(--sk-tone-blue-ink);
+}
+
+.sk-badge.is-warn {
+  background: var(--sk-tone-gold-bg);
+  color: var(--warn-ink);
+}
+
+.sk-badge.is-danger {
+  background: var(--sk-tone-danger-bg);
+  color: var(--err-ink);
+}
+
+.sk-badge.is-muted {
+  background: var(--panel-alt);
+  color: var(--muted);
+}
+
+/* 主题切换与图标按钮 */
+.sk-icon-btn {
+  display: inline-grid;
+  place-items: center;
+  width: 34px;
+  height: 34px;
+  padding: 0;
+  background: var(--sk-card);
+  color: var(--sk-ink);
+  border: 2px solid var(--sk-ink);
+  border-radius: 10px;
+  box-shadow: 3px 3px 0 var(--sk-soft);
+  cursor: pointer;
+  transition: transform 0.14s var(--sk-ease), border-color 0.14s;
+}
+
+.sk-icon-btn:hover {
+  border-color: var(--sk-acc);
+  transform: translateY(-1px);
+}
+
+.sk-icon-btn:active {
+  transform: scale(0.92);
+}
+
+/* 弹出框 / 抽屉边界 */
+.el-drawer,
+.el-dialog {
+  background: var(--panel);
+  border: var(--sk-bw-sm) solid var(--sk-ink);
+}

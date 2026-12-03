@@ -1,0 +1,54 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${DB_NAME:-consult_ai}
+      POSTGRES_USER: ${DB_USER:-consult_ai}
+      POSTGRES_PASSWORD: ${DB_PASSWORD:?DB_PASSWORD is required}
+    volumes:
+      - pg_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  app:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      args:
+        MAVEN_MIRROR_URL: ${MAVEN_MIRROR_URL:-}
+        BASE_IMAGE_PREFIX: ${BASE_IMAGE_PREFIX:-}
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    ports:
+      - "${APP_PORT:-8080}:8080"
+    environment:
+      DB_HOST: postgres
+      DB_PORT: 5432
+      DB_NAME: ${DB_NAME:-consult_ai}
+      DB_USER: ${DB_USER:-consult_ai}
+      DB_PASSWORD: ${DB_PASSWORD:?DB_PASSWORD is required}
+      ADMIN_USERNAME: ${ADMIN_USERNAME:-admin}
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD:?ADMIN_PASSWORD is required}
+      APP_SECRET_KEY: ${APP_SECRET_KEY:?APP_SECRET_KEY is required}
+      JWT_SECRET: ${JWT_SECRET:?JWT_SECRET is required}
+      JWT_TTL: ${JWT_TTL:-24h}
+      HOST_PROJECTS_ROOT: ${HOST_PROJECTS_ROOT:-}
+      HOST_PROJECTS_MOUNT_DIR: /mnt/projects
+      MANAGED_DATA_DIR: /data/projects
+      UPLOAD_MAX_SIZE: ${UPLOAD_MAX_SIZE:-200MB}
+      AGENT_MAX_ITERATIONS: ${AGENT_MAX_ITERATIONS:-25}
+      ZIP_MAX_UNCOMPRESSED_BYTES: ${ZIP_MAX_UNCOMPRESSED_BYTES:-1073741824}
+      ZIP_MAX_ENTRIES: ${ZIP_MAX_ENTRIES:-50000}
+    volumes:
+      - managed_projects:/data/projects
+      - ${HOST_PROJECTS_ROOT:-./.empty-host-projects}:/mnt/projects:ro
+
+volumes:
+  pg_data:
+  managed_projects:

@@ -1,0 +1,20 @@
+package com.consultai.project;
+
+import jakarta.validation.constraints.NotBlank;
+import jakarta.validation.constraints.Size;
+
+import java.util.UUID;
+
+public record CreateGitProjectRequest(
+        @NotBlank(message = "工程名称不能为空") @Size(max = 128, message = "工程名称不能超过 128 个字符") String name,
+        String description,
+        @NotBlank(message = "Git 地址不能为空") @Size(max = 1024, message = "Git 地址过长") String gitUrl,
+        @Size(max = 128, message = "分支名称过长") String gitBranch,
+        Boolean initSubmodules,
+        String gitUsername,
+        String gitToken,
+        UUID llmConfigId,
+        @Size(max = 8000, message = "工程全局 Prompt 不能超过 8000 个字符") String systemPrompt,
+        String citationVisibility
+) {
+}

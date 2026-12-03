@@ -1,0 +1,208 @@
+package com.consultai.project;
+
+import com.consultai.common.AppException;
+import com.consultai.config.AppProperties;
+import com.consultai.crypto.SecretCryptoService;
+import com.consultai.llm.LlmConfigService;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
+import org.junit.jupiter.api.io.TempDir;
+import org.mockito.ArgumentCaptor;
+import org.mockito.Mock;
+import org.mockito.junit.jupiter.MockitoExtension;
+import org.springframework.mock.web.MockMultipartFile;
+
+import java.io.ByteArrayOutputStream;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.time.OffsetDateTime;
+import java.time.ZoneOffset;
+import java.util.Base64;
+import java.util.Optional;
+import java.util.UUID;
+import java.util.zip.ZipEntry;
+import java.util.zip.ZipOutputStream;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
+
+@ExtendWith(MockitoExtension.class)
+class ProjectServiceAndRecoveryTest {
+
+    private static final String TEST_KEY = Base64.getEncoder()
+            .encodeToString("0123456789abcdef0123456789abcdef".getBytes(StandardCharsets.UTF_8));
+
+    @TempDir
+    Path tempDir;
+
+    @Mock
+    private ProjectRepository projectRepository;
+
+    @Mock
+    private ProjectAsyncWorker asyncWorker;
+
+    @Mock
+    private LlmConfigService llmConfigService;
+
+    private AppProperties properties;
+    private ProjectService projectService;
+    private ProjectPathSandbox sandbox;
+
+    @BeforeEach
+    void setUp() {
+        sandbox = new ProjectPathSandbox();
+        properties = new AppProperties();
+        properties.setSecretKey(TEST_KEY);
+        properties.setManagedDataDir(tempDir.resolve("managed").toString());
+        properties.setZipMaxUncompressedBytes(10 * 1024 * 1024);
+        properties.setZipMaxEntries(1000);
+
+        ZipArchiveExtractor zipExtractor = new ZipArchiveExtractor(properties, sandbox);
+        SecretCryptoService cryptoService = new SecretCryptoService(properties);
+        projectService = new ProjectService(
+                projectRepository,
+                sandbox,
+                zipExtractor,
+                asyncWorker,
+                llmConfigService,
+                cryptoService,
+                new ObjectMapper(),
+                properties
+        );
+    }
+
+    @Test
+    void dirIngestionRespectsHostDirCapabilityAndPreservesHostFilesOnSoftDelete() throws Exception {
+        assertThat(projectService.getCapabilities().hostDirEnabled()).isFalse();
+        assertThatThrownBy(() -> projectService.createDirProject(
+                new CreateDirProjectRequest("demo", null, "repo-a", null, null, null)
+        )).isInstanceOf(AppException.class)
+                .extracting("code")
+                .isEqualTo("HOST_DIR_DISABLED");
+
+        Path hostRoot = Files.createDirectories(tempDir.resolve("host-projects"));
+        Path repoA = Files.createDirectories(hostRoot.resolve("repo-a"));
+        Path marker = Files.writeString(repoA.resolve("Main.java"), "class Main {}");
+        properties.setHostProjectsRoot(hostRoot.toString());
+
+        AdminProjectDto created = projectService.createDirProject(
+                new CreateDirProjectRequest("demo-dir", "local demo", "repo-a", null, "使用业务术语回答", null)
+        );
+        assertThat(created.status()).isEqualTo("READY");
+        assertThat(created.overviewStatus()).isEqualTo("ANALYZING");
+        assertThat(created.systemPrompt()).isEqualTo("使用业务术语回答");
+        assertThat(created.citationVisibility()).isEqualTo(ProjectEntity.CITATION_ADMIN_ONLY);
+        verify(asyncWorker).runOverviewAsync(eq(created.id()), eq(repoA.toRealPath()), eq(null));
+
+        ProjectEntity stored = new ProjectEntity(
+                created.id(), "demo-dir", null, "DIR", "repo-a", null, true,
+                repoA.toRealPath().toString(), null, "READY", null, "READY", "ok", null,
+                null, "使用业务术语回答", ProjectEntity.CITATION_ADMIN_ONLY,
+                null, OffsetDateTime.now(ZoneOffset.UTC), OffsetDateTime.now(ZoneOffset.UTC)
+        );
+        when(projectRepository.findActiveById(created.id())).thenReturn(Optional.of(stored));
+
+        projectService.softDelete(created.id());
+        verify(projectRepository).softDelete(created.id());
+        assertThat(marker).exists();
+    }
+
+    @Test
+    void zipRefreshSwitchesVersionDirectoryAtomicallyAndSoftDeleteCleansManagedFiles() throws Exception {
+        UUID projectId = UUID.randomUUID();
+        Path oldDir = Files.createDirectories(tempDir.resolve("managed/" + projectId + "/v1"));
+        Files.writeString(oldDir.resolve("old.txt"), "v1");
+
+        ProjectEntity existing = new ProjectEntity(
+                projectId, "zip-proj", null, "ZIP", "v1.zip", null, true,
+                oldDir.toString(), null, "READY", null, "READY", "ok", null,
+                null, null, ProjectEntity.CITATION_ADMIN_ONLY,
+                null, OffsetDateTime.now(ZoneOffset.UTC), OffsetDateTime.now(ZoneOffset.UTC)
+        );
+        when(projectRepository.findActiveById(projectId)).thenReturn(Optional.of(existing));
+
+        byte[] newZipBytes = createZipBytes("new.txt", "v2");
+        MockMultipartFile file = new MockMultipartFile("file", "v2.zip", "application/zip", newZipBytes);
+        projectService.refreshZipProject(projectId, file);
+
+        ArgumentCaptor<String> rootCaptor = ArgumentCaptor.forClass(String.class);
+        verify(projectRepository).updateRootPathAndReady(
+                eq(projectId), rootCaptor.capture(), eq("v2.zip"), eq("READY"), eq(null), eq("ANALYZING")
+        );
+        Path newDir = Path.of(rootCaptor.getValue());
+        assertThat(newDir).isNotEqualTo(oldDir);
+        assertThat(newDir.resolve("new.txt")).exists();
+        assertThat(oldDir).doesNotExist();
+
+        projectService.softDelete(projectId);
+        verify(projectRepository).softDelete(projectId);
+        assertThat(tempDir.resolve("managed/" + projectId)).doesNotExist();
+    }
+
+    @Test
+    void startupRecoveryMarksPreparingAndAnalyzingProjectsAsFailed() {
+        when(projectRepository.failInterruptedPreparing(any())).thenReturn(1);
+        when(projectRepository.failInterruptedAnalyzing(any())).thenReturn(2);
+
+        ProjectStartupRecovery recovery = new ProjectStartupRecovery(projectRepository);
+        recovery.recoverInterruptedProjects();
+
+        verify(projectRepository).failInterruptedPreparing(ProjectStartupRecovery.INTERRUPTED_PREPARING_MSG);
+        verify(projectRepository).failInterruptedAnalyzing(ProjectStartupRecovery.INTERRUPTED_ANALYZING_MSG);
+    }
+
+    @Test
+    void validatesSystemPromptAndCitationVisibilityPolicy() throws Exception {
+        Path hostRoot = Files.createDirectories(tempDir.resolve("host-policy"));
+        Files.createDirectories(hostRoot.resolve("repo-b"));
+        properties.setHostProjectsRoot(hostRoot.toString());
+
+        String tooLongPrompt = "x".repeat(8001);
+        assertThatThrownBy(() -> projectService.createDirProject(
+                new CreateDirProjectRequest("p1", null, "repo-b", null, tooLongPrompt, "ADMIN_ONLY")
+        )).isInstanceOf(AppException.class)
+                .extracting("code")
+                .isEqualTo("INVALID_SYSTEM_PROMPT");
+
+        assertThatThrownBy(() -> projectService.createDirProject(
+                new CreateDirProjectRequest("p2", null, "repo-b", null, null, "PUBLIC")
+        )).isInstanceOf(AppException.class)
+                .extracting("code")
+                .isEqualTo("INVALID_CITATION_VISIBILITY");
+
+        UUID pid = UUID.randomUUID();
+        ProjectEntity existing = new ProjectEntity(
+                pid, "p3", null, "ZIP", "p3.zip", null, true,
+                "/tmp/p3", null, "READY", null, "READY", "ok", null,
+                null, "old", ProjectEntity.CITATION_ADMIN_ONLY,
+                null, OffsetDateTime.now(ZoneOffset.UTC), OffsetDateTime.now(ZoneOffset.UTC)
+        );
+        when(projectRepository.findActiveById(pid)).thenReturn(Optional.of(existing));
+
+        projectService.updateProject(pid, new UpdateProjectRequest(
+                "p3", "desc", null, null, null, null, null, null, "  新全局约束  ", "all"
+        ));
+
+        verify(projectRepository).updateMetadata(
+                eq(pid), eq("p3"), eq("desc"), eq(null), eq(true), eq(null), eq(null),
+                eq("新全局约束"), eq("ALL")
+        );
+    }
+
+    private byte[] createZipBytes(String entryName, String content) throws Exception {
+        ByteArrayOutputStream baos = new ByteArrayOutputStream();
+        try (ZipOutputStream zos = new ZipOutputStream(baos)) {
+            zos.putNextEntry(new ZipEntry(entryName));
+            zos.write(content.getBytes(StandardCharsets.UTF_8));
+            zos.closeEntry();
+        }
+        return baos.toByteArray();
+    }
+}

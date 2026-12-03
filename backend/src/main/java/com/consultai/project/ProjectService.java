@@ -1,0 +1,497 @@
+package com.consultai.project;
+
+import com.consultai.common.AppException;
+import com.consultai.config.AppProperties;
+import com.consultai.crypto.SecretCryptoService;
+import com.consultai.llm.LlmConfigService;
+import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import org.springframework.stereotype.Service;
+import org.springframework.web.multipart.MultipartFile;
+
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.time.OffsetDateTime;
+import java.time.ZoneOffset;
+import java.util.List;
+import java.util.UUID;
+
+/**
+ * Orchestrates directory, Git/Submodule, and Zip project ingestion, refresh, metadata updates, and soft deletion.
+ */
+@Service
+public class ProjectService {
+
+    private static final long MAX_ZIP_UPLOAD_BYTES = 200L * 1024L * 1024L;
+    private static final int MAX_SYSTEM_PROMPT_CHARS = 8000;
+
+    private final ProjectRepository projectRepository;
+    private final ProjectPathSandbox sandbox;
+    private final ZipArchiveExtractor zipExtractor;
+    private final ProjectAsyncWorker asyncWorker;
+    private final LlmConfigService llmConfigService;
+    private final SecretCryptoService cryptoService;
+    private final ObjectMapper objectMapper;
+    private final AppProperties properties;
+
+    public ProjectService(
+            ProjectRepository projectRepository,
+            ProjectPathSandbox sandbox,
+            ZipArchiveExtractor zipExtractor,
+            ProjectAsyncWorker asyncWorker,
+            LlmConfigService llmConfigService,
+            SecretCryptoService cryptoService,
+            ObjectMapper objectMapper,
+            AppProperties properties
+    ) {
+        this.projectRepository = projectRepository;
+        this.sandbox = sandbox;
+        this.zipExtractor = zipExtractor;
+        this.asyncWorker = asyncWorker;
+        this.llmConfigService = llmConfigService;
+        this.cryptoService = cryptoService;
+        this.objectMapper = objectMapper;
+        this.properties = properties;
+    }
+
+    public ProjectCapabilitiesDto getCapabilities() {
+        return new ProjectCapabilitiesDto(isHostDirEnabled(), 200);
+    }
+
+    public List<AdminProjectDto> listAdminProjects() {
+        return projectRepository.findAllActive().stream()
+                .map(ProjectEntity::toAdminDto)
+                .toList();
+    }
+
+    public AdminProjectDto getAdminProject(UUID id) {
+        return requireActiveProject(id).toAdminDto();
+    }
+
+    public List<UserProjectDto> listReadyUserProjects(String userRole) {
+        return projectRepository.findReadyForUsers().stream()
+                .map(project -> project.toUserDto(userRole))
+                .toList();
+    }
+
+    public AdminProjectDto createDirProject(CreateDirProjectRequest req) {
+        if (!isHostDirEnabled()) {
+            throw AppException.badRequest(
+                    "HOST_DIR_DISABLED",
+                    "未配置宿主机工程挂载根目录 HOST_PROJECTS_ROOT，目录类型接入不可用"
+            );
+        }
+        String trimmedName = normalizeName(req.name());
+        ensureUniqueActiveName(trimmedName, null);
+        validateOptionalModelBinding(req.llmConfigId());
+        String systemPrompt = normalizeSystemPrompt(req.systemPrompt());
+        String citationVisibility = normalizeCitationVisibility(req.citationVisibility(), ProjectEntity.CITATION_ADMIN_ONLY);
+
+        Path resolvedDir = sandbox.resolveHostSubDirectory(effectiveHostDirRoot(), req.subPath());
+        OffsetDateTime now = OffsetDateTime.now(ZoneOffset.UTC);
+        UUID id = UUID.randomUUID();
+        ProjectEntity entity = new ProjectEntity(
+                id,
+                trimmedName,
+                normalizeOptionalText(req.description()),
+                "DIR",
+                req.subPath().trim(),
+                null,
+                true,
+                resolvedDir.toString(),
+                null,
+                "READY",
+                null,
+                "ANALYZING",
+                null,
+                null,
+                req.llmConfigId(),
+                systemPrompt,
+                citationVisibility,
+                null,
+                now,
+                now
+        );
+        projectRepository.insert(entity);
+        asyncWorker.runOverviewAsync(id, resolvedDir, null);
+        return entity.toAdminDto();
+    }
+
+    public AdminProjectDto createGitProject(CreateGitProjectRequest req) {
+        String trimmedName = normalizeName(req.name());
+        ensureUniqueActiveName(trimmedName, null);
+        validateOptionalModelBinding(req.llmConfigId());
+        GitUrlValidator.validateHttpGitUrl(req.gitUrl());
+        String systemPrompt = normalizeSystemPrompt(req.systemPrompt());
+        String citationVisibility = normalizeCitationVisibility(req.citationVisibility(), ProjectEntity.CITATION_ADMIN_ONLY);
+
+        boolean initSubmodules = req.initSubmodules() == null || req.initSubmodules();
+        GitCredential credential = buildCredential(req.gitUsername(), req.gitToken());
+        byte[] credEnc = encryptCredential(credential);
+
+        UUID id = UUID.randomUUID();
+        Path projectDir = managedProjectRoot(id);
+        Path repoDir = projectDir.resolve("repo");
+        OffsetDateTime now = OffsetDateTime.now(ZoneOffset.UTC);
+
+        ProjectEntity entity = new ProjectEntity(
+                id,
+                trimmedName,
+                normalizeOptionalText(req.description()),
+                "GIT",
+                req.gitUrl().trim(),
+                normalizeOptionalText(req.gitBranch()),
+                initSubmodules,
+                repoDir.toString(),
+                credEnc,
+                "PREPARING",
+                null,
+                "PENDING",
+                null,
+                null,
+                req.llmConfigId(),
+                systemPrompt,
+                citationVisibility,
+                null,
+                now,
+                now
+        );
+        projectRepository.insert(entity);
+        asyncWorker.runGitCloneAsync(
+                id,
+                entity.sourceRef(),
+                entity.gitBranch(),
+                initSubmodules,
+                credential,
+                projectDir,
+                repoDir
+        );
+        return entity.toAdminDto();
+    }
+
+    public AdminProjectDto createZipProject(
+            String name,
+            String description,
+            UUID llmConfigId,
+            String systemPrompt,
+            String citationVisibility,
+            MultipartFile file
+    ) {
+        String trimmedName = normalizeName(name);
+        ensureUniqueActiveName(trimmedName, null);
+        validateOptionalModelBinding(llmConfigId);
+        String normalizedPrompt = normalizeSystemPrompt(systemPrompt);
+        String normalizedVisibility = normalizeCitationVisibility(citationVisibility, ProjectEntity.CITATION_ADMIN_ONLY);
+        String originalFilename = validateZipMultipart(file);
+
+        UUID id = UUID.randomUUID();
+        Path projectDir = managedProjectRoot(id);
+        Path targetDir = projectDir.resolve("v" + System.currentTimeMillis() + "-" + System.nanoTime());
+        extractMultipartZip(file, targetDir);
+
+        OffsetDateTime now = OffsetDateTime.now(ZoneOffset.UTC);
+        ProjectEntity entity = new ProjectEntity(
+                id,
+                trimmedName,
+                normalizeOptionalText(description),
+                "ZIP",
+                originalFilename,
+                null,
+                true,
+                targetDir.toString(),
+                null,
+                "READY",
+                null,
+                "ANALYZING",
+                null,
+                null,
+                llmConfigId,
+                normalizedPrompt,
+                normalizedVisibility,
+                null,
+                now,
+                now
+        );
+        projectRepository.insert(entity);
+        asyncWorker.runOverviewAsync(id, targetDir, null);
+        return entity.toAdminDto();
+    }
+
+    public AdminProjectDto updateProject(UUID id, UpdateProjectRequest req) {
+        ProjectEntity existing = requireActiveProject(id);
+        String trimmedName = normalizeName(req.name());
+        ensureUniqueActiveName(trimmedName, id);
+        validateOptionalModelBinding(req.llmConfigId());
+        String nextPrompt = normalizeSystemPrompt(req.systemPrompt());
+        String nextVisibility = normalizeCitationVisibility(req.citationVisibility(), existing.citationVisibility());
+
+        String nextBranch = existing.gitBranch();
+        boolean nextInitSubmodules = existing.initSubmodules();
+        byte[] nextCredEnc = existing.gitCredentialEnc();
+
+        if ("GIT".equals(existing.sourceType())) {
+            nextBranch = normalizeOptionalText(req.gitBranch());
+            if (req.initSubmodules() != null) {
+                nextInitSubmodules = req.initSubmodules();
+            }
+            if (Boolean.TRUE.equals(req.clearGitCredential())) {
+                nextCredEnc = null;
+            } else {
+                GitCredential updatedCred = buildCredential(req.gitUsername(), req.gitToken());
+                if (updatedCred != null) {
+                    nextCredEnc = encryptCredential(updatedCred);
+                }
+            }
+        }
+
+        projectRepository.updateMetadata(
+                id,
+                trimmedName,
+                normalizeOptionalText(req.description()),
+                nextBranch,
+                nextInitSubmodules,
+                nextCredEnc,
+                req.llmConfigId(),
+                nextPrompt,
+                nextVisibility
+        );
+        return requireActiveProject(id).toAdminDto();
+    }
+
+    public AdminProjectDto refreshProject(UUID id) {
+        ProjectEntity existing = requireActiveProject(id);
+        if ("PREPARING".equals(existing.status())) {
+            throw AppException.conflict("PROJECT_BUSY", "工程正在准备中，请稍后再刷新");
+        }
+
+        return switch (existing.sourceType()) {
+            case "DIR" -> {
+                if (!isHostDirEnabled()) {
+                    throw AppException.badRequest("HOST_DIR_DISABLED", "未配置宿主机工程挂载根目录，无法刷新目录工程");
+                }
+                Path resolved = sandbox.resolveHostSubDirectory(effectiveHostDirRoot(), existing.sourceRef());
+                projectRepository.updateStatusAndOverviewStatus(id, "READY", null, "ANALYZING");
+                asyncWorker.runOverviewAsync(id, resolved, null);
+                yield requireActiveProject(id).toAdminDto();
+            }
+            case "GIT" -> {
+                GitCredential credential = decryptCredential(existing.gitCredentialEnc());
+                Path projectDir = managedProjectRoot(id);
+                Path repoDir = existing.rootPath() != null && !existing.rootPath().isBlank()
+                        ? Path.of(existing.rootPath())
+                        : projectDir.resolve("repo");
+                projectRepository.updateStatus(id, "PREPARING", null);
+                asyncWorker.runGitPullAsync(
+                        id,
+                        existing.sourceRef(),
+                        existing.gitBranch(),
+                        existing.initSubmodules(),
+                        credential,
+                        projectDir,
+                        repoDir
+                );
+                yield requireActiveProject(id).toAdminDto();
+            }
+            case "ZIP" -> throw AppException.badRequest(
+                    "ZIP_REFRESH_REQUIRES_UPLOAD",
+                    "Zip 工程刷新请重新上传新的压缩包"
+            );
+            default -> throw AppException.badRequest("UNSUPPORTED_SOURCE_TYPE", "不支持的工程类型");
+        };
+    }
+
+    public AdminProjectDto refreshZipProject(UUID id, MultipartFile file) {
+        ProjectEntity existing = requireActiveProject(id);
+        if (!"ZIP".equals(existing.sourceType())) {
+            throw AppException.badRequest("NOT_ZIP_PROJECT", "仅 Zip 类型工程支持上传包刷新");
+        }
+        if ("PREPARING".equals(existing.status())) {
+            throw AppException.conflict("PROJECT_BUSY", "工程正在处理中，请稍后再试");
+        }
+
+        String originalFilename = validateZipMultipart(file);
+        Path projectDir = managedProjectRoot(id);
+        Path newVersionDir = projectDir.resolve("v" + System.currentTimeMillis() + "-" + System.nanoTime());
+        extractMultipartZip(file, newVersionDir);
+
+        String oldRootPath = existing.rootPath();
+        projectRepository.updateRootPathAndReady(
+                id,
+                newVersionDir.toString(),
+                originalFilename,
+                "READY",
+                null,
+                "ANALYZING"
+        );
+
+        if (oldRootPath != null && !oldRootPath.isBlank()) {
+            Path oldPath = Path.of(oldRootPath);
+            if (!oldPath.equals(newVersionDir)) {
+                try {
+                    sandbox.deleteDirectorySafely(projectDir, oldPath);
+                } catch (Exception ignored) {
+                }
+            }
+        }
+
+        asyncWorker.runOverviewAsync(id, newVersionDir, null);
+        return requireActiveProject(id).toAdminDto();
+    }
+
+    public void softDelete(UUID id) {
+        ProjectEntity existing = requireActiveProject(id);
+        projectRepository.softDelete(id);
+        if ("GIT".equals(existing.sourceType()) || "ZIP".equals(existing.sourceType())) {
+            sandbox.deleteDirectorySafely(managedBaseDir(), managedProjectRoot(id));
+        }
+    }
+
+    public ProjectEntity requireActiveProject(UUID id) {
+        return projectRepository.findActiveById(id)
+                .orElseThrow(() -> AppException.notFound("PROJECT_NOT_FOUND", "工程不存在"));
+    }
+
+    public boolean isHostDirEnabled() {
+        String configuredRoot = properties.getHostProjectsRoot();
+        return configuredRoot != null && !configuredRoot.isBlank();
+    }
+
+    private Path effectiveHostDirRoot() {
+        String mountDir = properties.getHostProjectsMountDir();
+        if (mountDir != null && !mountDir.isBlank()) {
+            return Path.of(mountDir.trim());
+        }
+        return Path.of(properties.getHostProjectsRoot().trim());
+    }
+
+    private Path managedBaseDir() {
+        return Path.of(properties.getManagedDataDir()).toAbsolutePath().normalize();
+    }
+
+    private Path managedProjectRoot(UUID projectId) {
+        return managedBaseDir().resolve(projectId.toString());
+    }
+
+    private String normalizeName(String raw) {
+        if (raw == null || raw.isBlank()) {
+            throw AppException.badRequest("INVALID_PROJECT_NAME", "工程名称不能为空");
+        }
+        String trimmed = raw.trim();
+        if (trimmed.length() > 128) {
+            throw AppException.badRequest("INVALID_PROJECT_NAME", "工程名称不能超过 128 个字符");
+        }
+        return trimmed;
+    }
+
+    private String normalizeOptionalText(String raw) {
+        if (raw == null || raw.isBlank()) {
+            return null;
+        }
+        return raw.trim();
+    }
+
+    private String normalizeSystemPrompt(String raw) {
+        if (raw == null || raw.isBlank()) {
+            return null;
+        }
+        String trimmed = raw.trim();
+        if (trimmed.length() > MAX_SYSTEM_PROMPT_CHARS) {
+            throw AppException.badRequest(
+                    "INVALID_SYSTEM_PROMPT",
+                    "工程全局 Prompt 不能超过 " + MAX_SYSTEM_PROMPT_CHARS + " 个字符"
+            );
+        }
+        return trimmed;
+    }
+
+    private String normalizeCitationVisibility(String raw, String fallback) {
+        if (raw == null || raw.isBlank()) {
+            return fallback != null && !fallback.isBlank() ? fallback : ProjectEntity.CITATION_ADMIN_ONLY;
+        }
+        String normalized = raw.trim().toUpperCase();
+        if (ProjectEntity.CITATION_ADMIN_ONLY.equals(normalized) || ProjectEntity.CITATION_ALL.equals(normalized)) {
+            return normalized;
+        }
+        throw AppException.badRequest("INVALID_CITATION_VISIBILITY", "代码位置可见性仅支持 ADMIN_ONLY 或 ALL");
+    }
+
+    private void ensureUniqueActiveName(String name, UUID excludeId) {
+        if (projectRepository.existsActiveByName(name, excludeId)) {
+            throw AppException.conflict("PROJECT_NAME_EXISTS", "已存在同名工程：" + name);
+        }
+    }
+
+    private void validateOptionalModelBinding(UUID llmConfigId) {
+        if (llmConfigId != null) {
+            llmConfigService.requireEntity(llmConfigId);
+        }
+    }
+
+    private GitCredential buildCredential(String username, String token) {
+        GitCredential cred = new GitCredential(username, token);
+        return cred.hasCredentials() ? cred : null;
+    }
+
+    private byte[] encryptCredential(GitCredential credential) {
+        if (credential == null) {
+            return null;
+        }
+        try {
+            String json = objectMapper.writeValueAsString(credential);
+            return cryptoService.encrypt(json);
+        } catch (JsonProcessingException ex) {
+            throw new IllegalStateException("序列化 Git 凭证失败", ex);
+        }
+    }
+
+    private GitCredential decryptCredential(byte[] enc) {
+        if (enc == null || enc.length == 0) {
+            return null;
+        }
+        try {
+            String json = cryptoService.decrypt(enc);
+            return objectMapper.readValue(json, GitCredential.class);
+        } catch (IOException ex) {
+            throw new IllegalStateException("读取加密的 Git 凭证失败", ex);
+        }
+    }
+
+    private String validateZipMultipart(MultipartFile file) {
+        if (file == null || file.isEmpty()) {
+            throw AppException.badRequest("EMPTY_FILE", "请上传非空的 Zip 压缩包");
+        }
+        if (file.getSize() > MAX_ZIP_UPLOAD_BYTES) {
+            throw new AppException(
+                    org.springframework.http.HttpStatus.PAYLOAD_TOO_LARGE,
+                    "FILE_TOO_LARGE",
+                    "上传文件超过大小限制（最大 200MB）"
+            );
+        }
+        String originalFilename = file.getOriginalFilename();
+        if (originalFilename == null || !originalFilename.toLowerCase().endsWith(".zip")) {
+            throw AppException.badRequest("INVALID_FILE_TYPE", "仅支持上传 .zip 格式压缩包");
+        }
+        return originalFilename;
+    }
+
+    private void extractMultipartZip(MultipartFile file, Path targetDir) {
+        Path tempZip = null;
+        try {
+            tempZip = Files.createTempFile("consult-upload-", ".zip");
+            file.transferTo(tempZip);
+            zipExtractor.extractSafely(tempZip, targetDir);
+        } catch (AppException ex) {
+            throw ex;
+        } catch (IOException ex) {
+            throw AppException.badRequest("ZIP_UPLOAD_FAILED", "保存上传文件失败: " + ex.getMessage());
+        } finally {
+            if (tempZip != null) {
+                try {
+                    Files.deleteIfExists(tempZip);
+                } catch (IOException ignored) {
+                }
+            }
+        }
+    }
+}

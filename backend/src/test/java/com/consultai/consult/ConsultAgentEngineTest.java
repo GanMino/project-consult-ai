@@ -1,0 +1,266 @@
+package com.consultai.consult;
+
+import com.consultai.config.AppProperties;
+import com.consultai.llm.LlmConfigEntity;
+import com.consultai.logging.CallLogEntry;
+import com.consultai.logging.CallLogRepository;
+import com.consultai.project.ProjectPathSandbox;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import dev.langchain4j.agent.tool.ToolExecutionRequest;
+import dev.langchain4j.data.message.AiMessage;
+import dev.langchain4j.model.chat.StreamingChatModel;
+import dev.langchain4j.model.chat.request.ChatRequest;
+import dev.langchain4j.model.chat.response.ChatResponse;
+import dev.langchain4j.model.chat.response.StreamingChatResponseHandler;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
+import org.junit.jupiter.api.io.TempDir;
+import org.mockito.ArgumentCaptor;
+import org.mockito.Mock;
+import org.mockito.junit.jupiter.MockitoExtension;
+
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.time.OffsetDateTime;
+import java.time.ZoneOffset;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.UUID;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
+
+@ExtendWith(MockitoExtension.class)
+class ConsultAgentEngineTest {
+
+    @Mock
+    private CallLogRepository callLogRepository;
+
+    @TempDir
+    Path projectRoot;
+
+    private CodeToolExecutor toolExecutor;
+    private ConversationContextPruner pruner;
+    private ConsultAgentEngine.AskContext askCtx;
+
+    @BeforeEach
+    void setUp() throws Exception {
+        toolExecutor = new CodeToolExecutor(new ProjectPathSandbox(), new ObjectMapper());
+        pruner = new ConversationContextPruner();
+
+        Files.createDirectories(projectRoot.resolve("src"));
+        Files.writeString(projectRoot.resolve("src/Main.java"), "public class Main {\n  public static void main(String[] args) {}\n}\n");
+
+        LlmConfigEntity cfg = new LlmConfigEntity(
+                UUID.randomUUID(), "TestOpenAI", "openai", "https://mock.local/v1",
+                new byte[]{1, 2, 3}, "gpt-4o", 0.2, 1024, true, true, OffsetDateTime.now(ZoneOffset.UTC)
+        );
+        askCtx = new ConsultAgentEngine.AskContext(UUID.randomUUID(), UUID.randomUUID(), UUID.randomUUID(), cfg, "sk-test", false);
+    }
+
+    @Test
+    void deepThinkingUsesASeparatePlanningTurnAndOnlyStreamsTheAnswer() {
+        ConsultAgentEngine engine = new ConsultAgentEngine(toolExecutor, pruner, callLogRepository,
+                new ObjectMapper(), new AppProperties());
+        var context = new ConsultAgentEngine.AskContext(askCtx.userId(), askCtx.projectId(),
+                askCtx.conversationId(), askCtx.config(), askCtx.plainApiKey(), true);
+        List<ChatRequest> requests = new ArrayList<>();
+        StreamingChatModel model = new StreamingChatModel() {
+            @Override
+            public void chat(ChatRequest request, StreamingChatResponseHandler handler) {
+                requests.add(request);
+                String text = requests.size() == 1 ? "核对移动端表单入口" : "已确认入口";
+                handler.onPartialResponse(text);
+                handler.onCompleteResponse(ChatResponse.builder().aiMessage(AiMessage.from(text)).build());
+            }
+        };
+        StringBuilder visible = new StringBuilder();
+        var result = engine.run(model, projectRoot, "demo", "", List.of(), "入口在哪里？", context,
+                new AtomicBoolean(), new ConsultAgentEngine.AgentEventListener() {
+                    public void onToolEvent(ToolTraceItem item) {}
+                    public void onDelta(String text) { visible.append(text); }
+                });
+        assertThat(requests).hasSize(2);
+        assertThat(requests.getFirst().toolSpecifications()).isNullOrEmpty();
+        assertThat(requests.getLast().messages().toString()).contains("核对移动端表单入口");
+        assertThat(result.answerText()).isEqualTo("已确认入口");
+        assertThat(visible.toString()).isEqualTo(result.answerText());
+    }
+
+    @Test
+    void runsToolCallsCollectsReadFileOnlyCitationsAndLogsWithoutUsageNpe() {
+        AppProperties props = new AppProperties();
+        props.setAgentMaxIterations(5);
+        ConsultAgentEngine engine = new ConsultAgentEngine(toolExecutor, pruner, callLogRepository, new ObjectMapper(), props);
+
+        AtomicInteger turn = new AtomicInteger(0);
+        StreamingChatModel mockModel = new StreamingChatModel() {
+            @Override
+            public void chat(ChatRequest request, StreamingChatResponseHandler handler) {
+                int t = turn.incrementAndGet();
+                if (t == 1) {
+                    ToolExecutionRequest listReq = ToolExecutionRequest.builder()
+                            .id("call-1").name("list_dir").arguments("{\"path\":\".\",\"depth\":2}")
+                            .build();
+                    ToolExecutionRequest readReq = ToolExecutionRequest.builder()
+                            .id("call-2").name("read_file").arguments("{\"path\":\"src/Main.java\",\"startLine\":1,\"endLine\":2}")
+                            .build();
+                    handler.onCompleteResponse(ChatResponse.builder()
+                            .aiMessage(AiMessage.from(List.of(listReq, readReq)))
+                            .tokenUsage(null)
+                            .build());
+                } else {
+                    handler.onPartialResponse("入口在 ");
+                    handler.onPartialResponse("`src/Main.java`");
+                    handler.onCompleteResponse(ChatResponse.builder()
+                            .aiMessage(AiMessage.from("入口在 `src/Main.java`"))
+                            .tokenUsage(null)
+                            .build());
+                }
+            }
+        };
+
+        List<ToolTraceItem> toolEvents = new ArrayList<>();
+        StringBuilder deltas = new StringBuilder();
+        ConsultAgentEngine.AgentRunResult result = engine.run(
+                mockModel, projectRoot, "demo", "overview", List.of(), "入口在哪里？",
+                askCtx, new AtomicBoolean(false),
+                new ConsultAgentEngine.AgentEventListener() {
+                    @Override
+                    public void onToolEvent(ToolTraceItem item) {
+                        toolEvents.add(item);
+                    }
+
+                    @Override
+                    public void onDelta(String text) {
+                        deltas.append(text);
+                    }
+                }
+        );
+
+        assertThat(result.cancelled()).isFalse();
+        assertThat(result.answerText()).isEqualTo("入口在 `src/Main.java`");
+        assertThat(deltas.toString()).isEqualTo("入口在 `src/Main.java`");
+        assertThat(result.citations()).containsExactly(new FileCitation("src/Main.java", 1, 2));
+        assertThat(toolEvents).hasSize(4); // running + done for 2 tools
+
+        ArgumentCaptor<CallLogEntry> logCaptor = ArgumentCaptor.forClass(CallLogEntry.class);
+        verify(callLogRepository, times(2)).insert(logCaptor.capture());
+        assertThat(logCaptor.getAllValues()).allSatisfy(entry -> {
+            assertThat(entry.callType()).isEqualTo("ASK");
+            assertThat(entry.status()).isEqualTo("SUCCESS");
+            assertThat(entry.promptTokens()).isNull();
+            assertThat(entry.completionTokens()).isNull();
+        });
+    }
+
+    @Test
+    void forcesToolFreeFinalResponseWhenIterationCapReached() {
+        AppProperties props = new AppProperties();
+        props.setAgentMaxIterations(2);
+        ConsultAgentEngine engine = new ConsultAgentEngine(toolExecutor, pruner, callLogRepository, new ObjectMapper(), props);
+
+        List<Integer> toolSpecCountsPerTurn = new ArrayList<>();
+        StreamingChatModel endlessToolModel = new StreamingChatModel() {
+            @Override
+            public void chat(ChatRequest request, StreamingChatResponseHandler handler) {
+                int specCount = request.toolSpecifications() != null ? request.toolSpecifications().size() : 0;
+                toolSpecCountsPerTurn.add(specCount);
+                if (specCount > 0) {
+                    ToolExecutionRequest listReq = ToolExecutionRequest.builder()
+                            .id("call-" + toolSpecCountsPerTurn.size())
+                            .name("list_dir")
+                            .arguments("{\"path\":\".\"}")
+                            .build();
+                    handler.onCompleteResponse(ChatResponse.builder()
+                            .aiMessage(AiMessage.from(List.of(listReq)))
+                            .build());
+                } else {
+                    handler.onPartialResponse("已达轮次上限，结论如下。");
+                    handler.onCompleteResponse(ChatResponse.builder()
+                            .aiMessage(AiMessage.from("已达轮次上限，结论如下。"))
+                            .build());
+                }
+            }
+        };
+
+        ConsultAgentEngine.AgentRunResult result = engine.run(
+                endlessToolModel, projectRoot, "demo", null, List.of(), "总结架构",
+                askCtx, new AtomicBoolean(false),
+                new ConsultAgentEngine.AgentEventListener() {
+                    @Override
+                    public void onToolEvent(ToolTraceItem item) {}
+
+                    @Override
+                    public void onDelta(String text) {}
+                }
+        );
+
+        assertThat(toolSpecCountsPerTurn).containsExactly(3, 3, 0);
+        assertThat(result.answerText()).contains("已达轮次上限");
+    }
+
+    @Test
+    void movesIntermediateToolTurnProseIntoThoughtTraceAndTriggersClearDraft() {
+        AppProperties props = new AppProperties();
+        props.setAgentMaxIterations(5);
+        ConsultAgentEngine engine = new ConsultAgentEngine(toolExecutor, pruner, callLogRepository, new ObjectMapper(), props);
+
+        AtomicInteger turn = new AtomicInteger(0);
+        StreamingChatModel proseThenToolModel = new StreamingChatModel() {
+            @Override
+            public void chat(ChatRequest request, StreamingChatResponseHandler handler) {
+                int t = turn.incrementAndGet();
+                if (t == 1) {
+                    handler.onPartialResponse("我先查看入口文件再分析。");
+                    ToolExecutionRequest readReq = ToolExecutionRequest.builder()
+                            .id("call-1")
+                            .name("read_file")
+                            .arguments("{\"path\":\"src/Main.java\",\"startLine\":1,\"endLine\":2}")
+                            .build();
+                    handler.onCompleteResponse(ChatResponse.builder()
+                            .aiMessage(AiMessage.from("我先查看入口文件再分析。", List.of(readReq)))
+                            .build());
+                } else {
+                    handler.onPartialResponse("最终结论：程序入口位于 Main。");
+                    handler.onCompleteResponse(ChatResponse.builder()
+                            .aiMessage(AiMessage.from("最终结论：程序入口位于 Main。"))
+                            .build());
+                }
+            }
+        };
+
+        List<ToolTraceItem> clearedThoughts = new ArrayList<>();
+        StringBuilder uiDraft = new StringBuilder();
+        ConsultAgentEngine.AgentRunResult result = engine.run(
+                proseThenToolModel, projectRoot, "demo", "overview", "仅输出结论", true,
+                List.of(), "入口在哪里？", askCtx, new AtomicBoolean(false),
+                new ConsultAgentEngine.AgentEventListener() {
+                    @Override
+                    public void onToolEvent(ToolTraceItem item) {}
+
+                    @Override
+                    public void onClearDraft(ToolTraceItem thoughtStep) {
+                        clearedThoughts.add(thoughtStep);
+                        uiDraft.setLength(0);
+                    }
+
+                    @Override
+                    public void onDelta(String text) {
+                        uiDraft.append(text);
+                    }
+                }
+        );
+
+        assertThat(clearedThoughts).hasSize(1);
+        assertThat(clearedThoughts.getFirst().tool()).isEqualTo("thought");
+        assertThat(clearedThoughts.getFirst().resultSummary()).contains("我先查看入口文件再分析");
+        assertThat(uiDraft.toString()).isEqualTo("最终结论：程序入口位于 Main。");
+        assertThat(result.answerText()).isEqualTo("最终结论：程序入口位于 Main。");
+        assertThat(result.toolTrace()).extracting(ToolTraceItem::tool).contains("thought", "read_file");
+    }
+}

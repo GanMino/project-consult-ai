@@ -1,0 +1,33 @@
+spring:
+  application:
+    name: project-consult-ai
+  datasource:
+    url: ${DB_URL:jdbc:postgresql://${DB_HOST:localhost}:${DB_PORT:5432}/${DB_NAME:consult_ai}}
+    username: ${DB_USER:consult_ai}
+    password: ${DB_PASSWORD:consult_ai}
+  flyway:
+    enabled: true
+    locations: classpath:db/migration
+  servlet:
+    multipart:
+      max-file-size: ${UPLOAD_MAX_SIZE:200MB}
+      max-request-size: ${UPLOAD_MAX_SIZE:200MB}
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health
+
+app:
+  secret-key: ${APP_SECRET_KEY:}
+  jwt-secret: ${JWT_SECRET:}
+  jwt-ttl: ${JWT_TTL:24h}
+  host-projects-root: ${HOST_PROJECTS_ROOT:}
+  host-projects-mount-dir: ${HOST_PROJECTS_MOUNT_DIR:}
+  managed-data-dir: ${MANAGED_DATA_DIR:/data/projects}
+  agent-max-iterations: ${AGENT_MAX_ITERATIONS:25}
+  zip-max-uncompressed-bytes: ${ZIP_MAX_UNCOMPRESSED_BYTES:1073741824}
+  zip-max-entries: ${ZIP_MAX_ENTRIES:50000}
+  admin-username: ${ADMIN_USERNAME:admin}
+  admin-password: ${ADMIN_PASSWORD:}

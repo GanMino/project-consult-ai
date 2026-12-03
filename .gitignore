@@ -1,0 +1,18 @@
+# Local build outputs
+backend/target/
+backend/.mvn/
+frontend/node_modules/
+frontend/dist/
+*.tsbuildinfo
+
+# IDE files
+.idea/
+*.iml
+
+# Never embed built frontend into git-tracked backend static dir locally
+backend/src/main/resources/static/
+
+# Environment & runtime
+.env
+*.log
+.DS_Store

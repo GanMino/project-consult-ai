@@ -1,0 +1,147 @@
+/* ============ Sakuga 主题变量（参考 tools-prototype，默认：白纸漫画亮色） ============ */
+:root {
+  --page: #f8f7ff;
+  --page-dot: #e3e0fb;
+  --panel: #ffffff;
+  --panel-alt: #f4f3fc;
+  --code-bg: #fbfaff;
+  --code-out-bg: #ffffff;
+  --code-ink: #1d1a4a;
+  --muted: #6d689b;
+  --line: #dcdaf2;
+
+  /* Sakuga 控件令牌 */
+  --sk-card: #ffffff;
+  --sk-ink: #1d1a4a;
+  --sk-dim: #8580b0;
+  --sk-soft: #b8b3ff;
+  --sk-pri: #7d79f2;
+  --sk-pri-hover: #6965e8;
+  --sk-pri-ink: #1d1a4a;
+  --sk-acc: #ff5fa8;
+  --sk-track: #d6d4ec;
+  --sk-chip: #f4f3fc;
+  --sk-input-bg: #ffffff;
+  --sk-readonly-bg: #f4f3fc;
+  --sk-on-pri: #ffffff;
+  --sk-r: 14px;
+  --sk-r-sm: 11px;
+  --sk-bw: 3px;
+  --sk-bw-sm: 2.5px;
+  --sk-sh: 5px 6px 0 var(--sk-soft);
+  --sk-sh-sm: 4px 4px 0 var(--sk-soft);
+
+  /* 语义状态色 */
+  --sk-tone-blue-bg: #ecefff;
+  --sk-tone-blue-ink: #1d1a4a;
+  --sk-tone-gold-bg: #fff6d6;
+  --sk-tone-gold-ink: #3b2b00;
+  --sk-tone-ok-bg: #e5faee;
+  --sk-tone-danger-bg: #ffe8f2;
+  --sk-tone-danger-ink: #b8165c;
+  --ok-ink: #0c7a49;
+  --warn-ink: #b45309;
+  --err-ink: #d11a5a;
+  --info-ink: #0369a1;
+
+  /* 排版栈 */
+  --font-title: "Avenir Next", "Nunito", -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", system-ui, sans-serif;
+  --font-body: "Avenir Next", "Nunito", -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Segoe UI", system-ui, sans-serif;
+  --font-mono: ui-monospace, "SF Mono", "JetBrains Mono", Menlo, Monaco, Consolas, "Liberation Mono", monospace;
+
+  --sk-ease: cubic-bezier(.3, 1.6, .5, 1);
+}
+
+/* ============ 深夜作画台暗色主题（Midnight Anime） ============ */
+body.dark {
+  --page: #121024;
+  --page-dot: #221e42;
+  --panel: #1b1834;
+  --panel-alt: #242046;
+  --code-bg: #15122a;
+  --code-out-bg: #100d21;
+  --code-ink: #ecebff;
+  --muted: #a09bd1;
+  --line: #342f61;
+
+  --sk-card: #1d1a38;
+  --sk-ink: #f2f1ff;
+  --sk-dim: #9590c4;
+  --sk-soft: #3d377a;
+  --sk-pri: #8b87ff;
+  --sk-pri-hover: #9f9cff;
+  --sk-pri-ink: #f2f1ff;
+  --sk-acc: #ff6bb5;
+  --sk-track: #363161;
+  --sk-chip: #26224a;
+  --sk-input-bg: #16132d;
+  --sk-readonly-bg: #131026;
+  --sk-on-pri: #ffffff;
+
+  --sk-tone-blue-bg: #242654;
+  --sk-tone-blue-ink: #dce2ff;
+  --sk-tone-gold-bg: #382e18;
+  --sk-tone-gold-ink: #ffe599;
+  --sk-tone-ok-bg: #133528;
+  --sk-tone-danger-bg: #3c192d;
+  --sk-tone-danger-ink: #ff99c2;
+  --ok-ink: #5cf2a8;
+  --warn-ink: #ffbe55;
+  --err-ink: #ff73a1;
+  --info-ink: #7dd3fc;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#app {
+  height: 100%;
+  margin: 0;
+  padding: 0;
+}
+
+body {
+  font-family: var(--font-body);
+  font-size: 14px;
+  line-height: 1.6;
+  color: var(--sk-ink);
+  background-color: var(--page);
+  background-image: radial-gradient(var(--page-dot) 1.35px, transparent 1.35px);
+  background-size: 18px 18px;
+  -webkit-font-smoothing: antialiased;
+  transition: background-color 0.2s, color 0.2s;
+}
+
+.sk-title {
+  font-family: var(--font-title);
+  font-style: italic;
+  font-weight: 900;
+  letter-spacing: -0.02em;
+  color: var(--sk-ink);
+}
+
+.sk-mono {
+  font-family: var(--font-mono);
+}
+
+.tabular-nums {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+:focus-visible {
+  outline: 2.5px solid var(--sk-acc);
+  outline-offset: 2px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    transition-duration: 0.01ms !important;
+  }
+}

@@ -1,0 +1,83 @@
+package com.consultai.project;
+
+import java.time.OffsetDateTime;
+import java.util.UUID;
+
+/**
+ * Persistent record mapped from {@code project}.
+ */
+public record ProjectEntity(
+        UUID id,
+        String name,
+        String description,
+        String sourceType,
+        String sourceRef,
+        String gitBranch,
+        boolean initSubmodules,
+        String rootPath,
+        byte[] gitCredentialEnc,
+        String status,
+        String errorMessage,
+        String overviewStatus,
+        String overviewText,
+        String overviewError,
+        UUID llmConfigId,
+        String systemPrompt,
+        String citationVisibility,
+        OffsetDateTime deletedAt,
+        OffsetDateTime createdAt,
+        OffsetDateTime updatedAt
+) {
+    public static final String CITATION_ADMIN_ONLY = "ADMIN_ONLY";
+    public static final String CITATION_ALL = "ALL";
+
+    public static boolean allowsCodeLocations(String citationVisibility, String userRole) {
+        return "ADMIN".equalsIgnoreCase(userRole) || CITATION_ALL.equalsIgnoreCase(citationVisibility);
+    }
+
+    public boolean allowsCodeLocationsFor(String userRole) {
+        return allowsCodeLocations(citationVisibility, userRole);
+    }
+
+    public boolean isDeleted() {
+        return deletedAt != null;
+    }
+
+    public boolean isReady() {
+        return deletedAt == null && "READY".equals(status);
+    }
+
+    public AdminProjectDto toAdminDto() {
+        return new AdminProjectDto(
+                id,
+                name,
+                description,
+                sourceType,
+                sourceRef,
+                gitBranch,
+                initSubmodules,
+                gitCredentialEnc != null && gitCredentialEnc.length > 0,
+                status,
+                errorMessage,
+                overviewStatus,
+                overviewText,
+                overviewError,
+                llmConfigId,
+                systemPrompt,
+                citationVisibility != null ? citationVisibility : CITATION_ADMIN_ONLY,
+                createdAt,
+                updatedAt
+        );
+    }
+
+    public UserProjectDto toUserDto(String userRole) {
+        return new UserProjectDto(
+                id,
+                name,
+                description,
+                overviewStatus,
+                allowsCodeLocationsFor(userRole),
+                updatedAt
+        );
+    }
+}
