@@ -56,19 +56,17 @@ public class ChatModelFactory {
                 .baseUrl(cfg.baseUrl())
                 .modelName(cfg.modelName())
                 .timeout(timeout);
-        if (cfg.temperature() != null) {
-            b.temperature(cfg.temperature());
-        }
-        b.defaultRequestParameters(openAiTokenLimit(cfg.modelName(), maxTokens));
+        b.defaultRequestParameters(openAiParameters(cfg, maxTokens));
         return b.build();
     }
 
-    private OpenAiChatRequestParameters openAiTokenLimit(String modelName, Integer limit) {
+    private OpenAiChatRequestParameters openAiParameters(LlmConfigEntity cfg, Integer limit) {
         var parameters = OpenAiChatRequestParameters.builder();
-        if ("gpt-6.2-sol".equals(modelName)) {
+        if ("gpt-6.2-sol".equals(cfg.modelName())) {
             parameters.maxCompletionTokens(limit);
         } else {
             parameters.maxOutputTokens(limit);
+            parameters.temperature(cfg.temperature());
         }
         return parameters.build();
     }
@@ -114,10 +112,7 @@ public class ChatModelFactory {
                 .baseUrl(cfg.baseUrl())
                 .modelName(cfg.modelName())
                 .timeout(timeout);
-        if (cfg.temperature() != null) {
-            b.temperature(cfg.temperature());
-        }
-        b.defaultRequestParameters(openAiTokenLimit(cfg.modelName(), cfg.maxTokens()));
+        b.defaultRequestParameters(openAiParameters(cfg, cfg.maxTokens()));
         return b.build();
     }
 

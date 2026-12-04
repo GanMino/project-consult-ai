@@ -50,11 +50,14 @@ class ChatModelFactoryTest {
         var stream = (OpenAiStreamingChatModel) factory.createStreamingChatModel(sol, "test", Duration.ofSeconds(5));
         assertThat(probe.defaultRequestParameters().maxCompletionTokens()).isEqualTo(16);
         assertThat(stream.defaultRequestParameters().maxCompletionTokens()).isEqualTo(1024);
+        assertThat(probe.defaultRequestParameters().temperature()).isNull();
+        assertThat(stream.defaultRequestParameters().temperature()).isNull();
         assertThat(probe.defaultRequestParameters().maxOutputTokens()).isNull();
         assertThat(stream.defaultRequestParameters().maxOutputTokens()).isNull();
 
         var legacy = config("openai", "https://example.org/v1", "gateway-model");
         var model = (OpenAiChatModel) factory.createChatModel(legacy, "test", Duration.ofSeconds(5), 256);
+        assertThat(model.defaultRequestParameters().temperature()).isEqualTo(0.2);
         assertThat(model.defaultRequestParameters().maxOutputTokens()).isEqualTo(256);
         assertThat(model.defaultRequestParameters().maxCompletionTokens()).isNull();
     }
