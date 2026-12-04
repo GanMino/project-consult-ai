@@ -242,19 +242,18 @@
           />
 
           <input ref="fileInput" type="file" multiple hidden :accept="acceptedFiles" @change="pickFile" />
-          <el-button size="small" class="thinking-toggle" :disabled="!canCompose || streaming" @click="fileInput?.click()">
-            添加附件
-          </el-button>
-          <el-button class="thinking-toggle" size="small" :type="deepThinking ? 'primary' : 'default'"
-            :aria-pressed="deepThinking" :disabled="!canCompose || streaming"
-            title="先制定核查计划，再检索源码交叉验证" @click="deepThinking = !deepThinking">
-            {{ deepThinking ? '✓ 深度思考' : '深度思考' }}
-          </el-button>
-          <el-select v-if="linkedOptions.length" v-model="relatedProjectIds" multiple :multiple-limit="2"
-            size="small" filterable clearable aria-label="关联工程" placeholder="关联工程（最多 2 个）"
-            :disabled="!canCompose || streaming" style="width: min(340px, 100%); margin: 4px">
-            <el-option v-for="option in linkedOptions" :key="option.id" :value="option.id" :label="option.name" />
-          </el-select>
+          <div class="composer-toolbar">
+            <el-button size="small" class="thinking-toggle" :disabled="!canCompose || streaming" @click="fileInput?.click()">
+              添加附件
+            </el-button>
+            <el-button class="thinking-toggle" size="small" :type="deepThinking ? 'primary' : 'default'"
+              :aria-pressed="deepThinking" :disabled="!canCompose || streaming"
+              title="先制定核查计划，再检索源码交叉验证" @click="deepThinking = !deepThinking">
+              {{ deepThinking ? '✓ 深度思考' : '深度思考' }}
+            </el-button>
+            <RelatedProjectPicker v-if="linkedOptions.length" :key="draftKey" v-model="relatedProjectIds"
+              :options="linkedOptions" :disabled="!canCompose || streaming" />
+          </div>
           <div v-if="pendingFiles.length" class="pending-attachments">
             <MessageAttachment v-for="(file, i) in pendingFiles" :key="file.name" draft :file="file"
               :attachment="{ name: file.name, mediaType: file.type }" @remove="pendingFiles = pendingFiles.filter((_, index) => index !== i)" />
@@ -325,6 +324,7 @@ import { listReadyProjectsApi, type UserProjectItem } from '@/api/projects';
 import ConversationSearch from '@/components/ConversationSearch.vue';
 import type { ConversationHit } from '@/api/conversationSearch';
 import ChangePasswordDialog from '@/components/ChangePasswordDialog.vue';
+import RelatedProjectPicker from '@/components/RelatedProjectPicker.vue';
 import CodePreviewDrawer from '@/components/CodePreviewDrawer.vue';
 import MessageAttachment from '@/components/MessageAttachment.vue';
 import MarkdownContent from '@/components/MarkdownContent.vue';
@@ -1078,7 +1078,8 @@ onUnmounted(() => {
   box-shadow: 2px 3px 0 var(--sk-soft);
 }
 
-.thinking-toggle { margin-bottom: 8px; }
+.composer-toolbar { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; margin-bottom: 8px; }
+.composer-toolbar :deep(.el-button) { margin: 0; }
 
 .conv-main {
   border: 0;
