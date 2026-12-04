@@ -30,7 +30,10 @@ final class SolResponsesModel implements StreamingChatModel {
     private final String apiKey;
     private final Duration timeout;
 
-    SolResponsesModel(LlmConfigEntity config, String apiKey, Duration timeout) {
+    private final String effort;
+
+    SolResponsesModel(LlmConfigEntity config, String apiKey, Duration timeout, String effort) {
+        this.effort = effort;
         this.config = config;
         this.apiKey = apiKey;
         this.timeout = timeout;
@@ -68,6 +71,7 @@ final class SolResponsesModel implements StreamingChatModel {
 
     private ObjectNode payload(ChatRequest turn) {
         var body = JSON.createObjectNode().put("model", config.modelName()).put("stream", true).put("store", false);
+        if (effort != null) body.putObject("reasoning").put("effort", effort);
         body.putArray("include").add("reasoning.encrypted_content");
         if (config.maxTokens() != null) body.put("max_output_tokens", config.maxTokens());
         var input = body.putArray("input");

@@ -162,8 +162,9 @@ public class ConsultService {
         return messageRepository.attachment(conversationId, messageId, attachmentId);
     }
 
-    public String projectVision(UUID projectId) {
-        return llmConfigService.resolveActiveConfigForProject(requireReadyActiveProject(projectId).llmConfigId()).visionStatus();
+    public Map<String, Object> projectCapabilities(UUID projectId) {
+        var config = llmConfigService.resolveActiveConfigForProject(requireReadyActiveProject(projectId).llmConfigId());
+        return Map.of("status", config.visionStatus(), "reasoningLevels", ChatModelFactory.reasoningLevels(config));
     }
 
     public ProjectFileViewDto readProjectFile(
@@ -191,17 +192,17 @@ public class ConsultService {
             List<ChatAttachment> attachments,
             HttpServletResponse response
     ) {
-        return start(user, conversationId, rawQuestion, deepThinking, attachments, null, null, 0, response);
+        return start(user, conversationId, rawQuestion, deepThinking, attachments, null, null, null, 0, response);
     }
 
     public SseEmitter askStream(AuthenticatedUser user, UUID conversationId, String rawQuestion, boolean deepThinking,
-            List<ChatAttachment> attachments, List<UUID> related, HttpServletResponse response) {
-        return start(user, conversationId, rawQuestion, deepThinking, attachments, related, null, 0, response);
+            List<ChatAttachment> attachments, List<UUID> related, String effort, HttpServletResponse response) {
+        return start(user, conversationId, rawQuestion, deepThinking, attachments, related, effort, null, 0, response);
     }
 
     public SseEmitter continueAnswer(AuthenticatedUser user, UUID conversationId, UUID messageId,
-            int offset, HttpServletResponse response) {
-        return start(user, conversationId, "续写", false, List.of(), null, messageId, offset, response);
+            int offset, String effort, HttpServletResponse response) {
+        return start(user, conversationId, "续写", false, List.of(), null, effort, messageId, offset, response);
     }
 
     public record RunSnapshot(boolean active, UUID messageId, String content, List<ToolTraceItem> toolTrace,
@@ -220,7 +221,7 @@ public class ConsultService {
     }
 
     private SseEmitter start(AuthenticatedUser user, UUID conversationId, String rawQuestion, boolean deepThinking,
-            List<ChatAttachment> attachments, List<UUID> requested, UUID resumeId, int offset, HttpServletResponse response) {
+            List<ChatAttachment> attachments, List<UUID> requested, String effort, UUID resumeId, int offset, HttpServletResponse response) {
         UUID userId = user.id();
         String userRole = roleOf(user);
         ConversationEntity conversation = requireOwnedConversation(userId, conversationId);
@@ -246,6 +247,9 @@ public class ConsultService {
         var input = attachments == null || attachments.isEmpty() ? null : ChatAttachment.message(question, attachments);
 
         LlmConfigEntity config = llmConfigService.resolveActiveConfigForProject(project.llmConfigId());
+        if (effort != null && !ChatModelFactory.reasoningLevels(config).contains(effort)) {
+            throw AppException.badRequest("UNSUPPORTED_REASONING_EFFORT", "当前工程模型不支持所选推理强度，请刷新后重试");
+        }
         if ("FAILED".equals(config.visionStatus()) && attachments != null && attachments.stream()
                 .anyMatch(f -> f.info().mediaType().startsWith("image/"))) {
             throw AppException.badRequest("MODEL_VISION_FAILED", "当前模型未通过识图测试，请移除图片或更换模型");
@@ -306,7 +310,7 @@ public class ConsultService {
         try {
             consultStreamExecutor.execute(() -> runAgentStream(
                     userId, canViewCode, conversationId, project, scope, config, plainApiKey, historyBeforeTurn,
-                    question, deepThinking, input, activeStream, heartbeat, resumeId != null
+                    question, deepThinking, effort, input, activeStream, heartbeat, resumeId != null
             ));
         } catch (RuntimeException ex) {
             heartbeat.cancel(false);
@@ -342,6 +346,7 @@ public class ConsultService {
             List<MessageEntity> history,
             String question,
             boolean deepThinking,
+            String effort,
             dev.langchain4j.data.message.UserMessage input,
             ActiveStream activeStream,
             ScheduledFuture<?> heartbeat,
@@ -352,7 +357,8 @@ public class ConsultService {
             var versions = new java.util.LinkedHashMap<UUID, String>();
             if (!continuation) scope.forEach(member -> versions.put(member.id(), SourceRevision.capture(member)));
             revision = continuation ? history.getLast().sourceRevision() : scopeRevision(scope, versions);
-            StreamingChatModel model = chatModelFactory.createStreamingChatModel(config, plainApiKey, LLM_HTTP_TIMEOUT);
+            StreamingChatModel model = effort == null ? chatModelFactory.createStreamingChatModel(config, plainApiKey, LLM_HTTP_TIMEOUT)
+                    : chatModelFactory.createStreamingChatModel(config, plainApiKey, LLM_HTTP_TIMEOUT, effort);
             ConsultAgentEngine.AskContext ctx = new ConsultAgentEngine.AskContext(
                     userId, project.id(), conversationId, config, plainApiKey, deepThinking, input,
                     id -> messageRepository.attachment(conversationId, id), project.agentMaxIterations(),

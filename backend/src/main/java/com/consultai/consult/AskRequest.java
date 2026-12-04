@@ -12,7 +12,8 @@ public record AskRequest(
         boolean deepThinking,
         ChatAttachment attachment,
         @Size(max = 6, message = "每次最多上传 6 个附件") List<ChatAttachment> attachments,
-        @Size(max = 2, message = "最多选择两个关联工程") List<java.util.UUID> relatedProjectIds
+        @Size(max = 2, message = "最多选择两个关联工程") List<java.util.UUID> relatedProjectIds,
+        String reasoningEffort
 ) {
     public List<ChatAttachment> files() {
         if (attachment == null) return attachments == null ? List.of() : attachments;

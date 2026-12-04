@@ -33,17 +33,28 @@ public class ChatModelFactory {
         };
     }
 
+    public static java.util.List<String> reasoningLevels(LlmConfigEntity config) {
+        return LlmProtocol.fromValue(config.protocol()).orElse(null) == LlmProtocol.OPENAI
+                && "gpt-6.2-sol".equals(config.modelName())
+                ? java.util.List.of("low", "medium", "high", "xhigh") : java.util.List.of();
+    }
+
     public StreamingChatModel createStreamingChatModel(
             LlmConfigEntity config,
             String plainApiKey,
             Duration timeout
     ) {
+        return createStreamingChatModel(config, plainApiKey, timeout, null);
+    }
+
+    public StreamingChatModel createStreamingChatModel(LlmConfigEntity config, String plainApiKey,
+            Duration timeout, String effort) {
         LlmProtocol protocol = LlmProtocol.fromValue(config.protocol())
                 .orElseThrow(() -> new IllegalArgumentException("Unsupported protocol: " + config.protocol()));
 
         return switch (protocol) {
             case OPENAI -> "gpt-6.2-sol".equals(config.modelName())
-                    ? new SolResponsesModel(config, plainApiKey, timeout)
+                    ? new SolResponsesModel(config, plainApiKey, timeout, effort)
                     : buildOpenAiStreaming(config, plainApiKey, timeout);
             case ANTHROPIC -> buildAnthropicStreaming(config, plainApiKey, timeout);
             case GEMINI -> buildGeminiStreaming(config, plainApiKey, timeout);

@@ -115,9 +115,9 @@ public class ConsultController {
 
     private SseEmitter askFiles(AuthenticatedUser user, UUID id, AskRequest request, List<ChatAttachment> files,
             HttpServletResponse response) {
-        if (request.relatedProjectIds() == null)
+        if (request.relatedProjectIds() == null && request.reasoningEffort() == null)
             return consultService.askStream(user, id, request.question(), request.deepThinking(), files, response);
-        return consultService.askStream(user, id, request.question(), request.deepThinking(), files, request.relatedProjectIds(), response);
+        return consultService.askStream(user, id, request.question(), request.deepThinking(), files, request.relatedProjectIds(), request.reasoningEffort(), response);
     }
 
     @GetMapping("/{id}/run")
@@ -127,8 +127,8 @@ public class ConsultController {
 
     @PostMapping(value = "/{id}/messages/{messageId}/continue", produces = MediaType.TEXT_EVENT_STREAM_VALUE)
     public SseEmitter continueAnswer(@AuthenticationPrincipal AuthenticatedUser user, @PathVariable UUID id,
-            @PathVariable UUID messageId, @RequestParam int offset, HttpServletResponse response) {
-        return consultService.continueAnswer(user, id, messageId, offset, response);
+            @PathVariable UUID messageId, @RequestParam int offset, @RequestParam(required = false) String reasoningEffort, HttpServletResponse response) {
+        return consultService.continueAnswer(user, id, messageId, offset, reasoningEffort, response);
     }
 
     @PostMapping("/{id}/cancel")

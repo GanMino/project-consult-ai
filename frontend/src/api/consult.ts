@@ -128,10 +128,11 @@ export async function streamAskApi(
   callbacks: StreamAskCallbacks,
   deepThinking = false,
   attachments?: File[],
-  relatedProjectIds?: string[]
+  relatedProjectIds?: string[],
+  reasoningEffort?: string
 ): Promise<void> {
   const url = `/api/conversations/${conversationId}/ask`;
-  const metadata = JSON.stringify({ question, deepThinking, relatedProjectIds });
+  const metadata = JSON.stringify({ question, deepThinking, relatedProjectIds, reasoningEffort });
   if (!attachments?.length) return readRunStream(url, metadata, signal, callbacks);
   const form = new FormData();
   form.append('request', new Blob([metadata], { type: 'application/json' }));
@@ -139,8 +140,10 @@ export async function streamAskApi(
   return readRunStream(url, form, signal, callbacks);
 }
 
-export function continueAnswerApi(id: string, message: MessageItem, signal: AbortSignal, callbacks: StreamAskCallbacks) {
-  return readRunStream(`/api/conversations/${id}/messages/${message.id}/continue?offset=${message.content.length}`,
+export function continueAnswerApi(id: string, message: MessageItem, signal: AbortSignal, callbacks: StreamAskCallbacks, reasoningEffort?: string) {
+  const params = new URLSearchParams({ offset: String(message.content.length) });
+  if (reasoningEffort) params.set('reasoningEffort', reasoningEffort);
+  return readRunStream(`/api/conversations/${id}/messages/${message.id}/continue?${params}`,
     undefined, signal, callbacks);
 }
 

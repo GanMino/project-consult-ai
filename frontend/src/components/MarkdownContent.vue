@@ -1,5 +1,5 @@
 <template>
-  <div class="md-body" v-html="renderedHtml" @click="handleContainerClick" />
+  <div class="md-body" v-html="rendered.html" @click="handleContainerClick" />
 </template>
 
 <script setup lang="ts">
@@ -7,7 +7,8 @@ import { copyText } from '@/utils/clipboard';
 import { checkScript } from '@/utils/scriptCheck';
 import hljs from 'highlight.js';
 import MarkdownIt from 'markdown-it';
-import { computed } from 'vue';
+import { computed, onBeforeUnmount, shallowReactive, watch } from 'vue';
+import { renderDiagram } from '@/utils/renderDiagram';
 import { ElMessage } from 'element-plus';
 import { sakugaFx } from '@/utils/sakuga-fx';
 
@@ -41,7 +42,10 @@ md.renderer.rules.table_open = (tokens, idx, options, env, self) =>
 md.renderer.rules.table_close = (tokens, idx, options, env, self) =>
   `${defaultTableClose(tokens, idx, options, env, self)}</div>`;
 
-md.renderer.rules.fence = (tokens, idx) => {
+const diagrams = shallowReactive(new Map<string, string | null>());
+const jobs = new Map<string, AbortController>();
+
+md.renderer.rules.fence = (tokens, idx, _options, env) => {
   const token = tokens[idx];
   const info = token.info ? token.info.trim().split(/\s+/)[0] : '';
   const rawCode = token.content;
@@ -61,6 +65,20 @@ md.renderer.rules.fence = (tokens, idx) => {
   const closing = token.map && props.content.split('\n')[token.map[1] - 1]?.trim();
   const complete = closing && closing.length >= token.markup.length && [...closing].every(c => c === token.markup[0]);
   const filename = named?.replace(/[\/\\:*?"<>|\u0000-\u001f]/g, '_').slice(0, 160);
+  if (info.toLowerCase() === 'mermaid') {
+    const ready = complete || !props.streaming;
+    const withinLimit = rawCode.length <= 50000;
+    if (ready && withinLimit) env.diagrams.add(rawCode);
+    const image = diagrams.get(rawCode);
+    const pending = !ready || (withinLimit && image === undefined);
+    const preview = image
+      ? `<div class="md-diagram-view"><img src="${escapeHtml(image)}" alt="Mermaid 图示" /></div>`
+      : `<p class="md-diagram-status">${pending ? (ready ? '正在绘图…' : '正在接收图示…') :
+        (withinLimit ? '图示未能渲染，可查看源码。' : '图示超过预览上限，可查看源码。')}</p>`;
+    const download = filename && complete
+      ? `<button type="button" class="md-download-btn" data-name="${escapeHtml(filename)}">下载源码</button>` : '';
+    return `<div class="md-code-block"><div class="md-code-bar"><span>图示</span>${download}<button type="button" class="md-copy-btn">复制源码</button></div>${preview}<details${!pending && !image ? ' open' : ''}><summary>Mermaid 源码</summary><pre><code class="hljs">${escapeHtml(rawCode)}</code></pre></details></div>`;
+  }
   const isScript = /^(js|javascript|mjs|cjs)$/i.test(info) || /\.[cm]?js$/i.test(filename || '');
   const report = isScript && (complete || !props.streaming) ? checkScript(rawCode, Boolean(complete), filename) : '';
   const check = report ? `<div class="script-check">${escapeHtml(report)} · 运行环境未验证</div>` : '';
@@ -80,7 +98,29 @@ md.renderer.rules.fence = (tokens, idx) => {
   );
 };
 
-const renderedHtml = computed(() => md.render(props.content || ''));
+const rendered = computed(() => {
+  const env = { diagrams: new Set<string>() };
+  return { html: md.render(props.content || '', env), diagrams: env.diagrams };
+});
+
+watch(() => rendered.value.diagrams, sources => {
+  for (const [source, job] of jobs) {
+    if (!sources.has(source)) { job.abort(); jobs.delete(source); }
+  }
+  for (const key of diagrams.keys()) if (!sources.has(key)) diagrams.delete(key);
+  for (const source of sources) {
+    if (jobs.has(source) || diagrams.has(source)) continue;
+    const job = new AbortController();
+    jobs.set(source, job);
+    renderDiagram(source, job.signal).then(image => {
+      if (!job.signal.aborted) diagrams.set(source, image);
+    }).catch(() => {
+      if (!job.signal.aborted) diagrams.set(source, null);
+    }).finally(() => { if (jobs.get(source) === job) jobs.delete(source); });
+  }
+}, { immediate: true });
+
+onBeforeUnmount(() => { for (const job of jobs.values()) job.abort(); });
 
 async function handleContainerClick(event: MouseEvent): Promise<void> {
   const target = event.target as HTMLElement | null;
@@ -132,6 +172,10 @@ async function handleContainerClick(event: MouseEvent): Promise<void> {
 </script>
 
 <style scoped>
+.md-body :deep(.md-diagram-view) { overflow-x: auto; padding: 16px; background: white; }
+.md-body :deep(.md-diagram-view img) { display: block; margin: auto; max-width: none; }
+.md-body :deep(.md-diagram-status), .md-body :deep(.md-code-block summary) { margin: 0; padding: 6px 12px; font-size: 12px; color: var(--muted); }
+.md-body :deep(.md-code-block summary) { cursor: pointer; }
 .md-body :deep(.script-check) { padding: 6px 12px; font-size: 12px; color: var(--muted); border-bottom: 1px solid var(--line); }
 .md-body :deep(.md-generated-image) { display: block; max-width: 100%; max-height: 480px; margin: 8px auto; }
 .md-body :deep(.md-download-btn) { font: inherit; cursor: pointer; color: inherit; background: var(--panel); border: 1px solid var(--line); border-radius: 6px; }

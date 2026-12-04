@@ -21,8 +21,10 @@ import java.util.concurrent.*;
 import static org.assertj.core.api.Assertions.*;
 
 class SolResponsesModelTest {
-    @Test
-    void replaysEncryptedReasoningAndToolOutputAndReportsTruncation() throws Exception {
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.NullSource
+    @org.junit.jupiter.params.provider.ValueSource(strings = {"low", "medium", "high", "xhigh"})
+    void replaysEncryptedReasoningAndToolOutputAndReportsTruncation(String effort) throws Exception {
         var requests = new LinkedBlockingQueue<JsonNode>();
         var frames = new LinkedBlockingQueue<String>();
         var server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
@@ -38,7 +40,7 @@ class SolResponsesModelTest {
         try {
             var cfg = new LlmConfigEntity(null, "Sol", "openai", "http://127.0.0.1:" + server.getAddress().getPort() + "/v1/",
                     null, "gpt-6.2-sol", 0.2, 1024, false, true, null);
-            var model = new SolResponsesModel(cfg, "dummy", Duration.ofSeconds(5));
+            var model = new ChatModelFactory().createStreamingChatModel(cfg, "dummy", Duration.ofSeconds(5), effort);
             var messages = new ArrayList<ChatMessage>();
             messages.add(UserMessage.from(TextContent.from("inspect"), ImageContent.from("AQ==", "image/png", ImageContent.DetailLevel.HIGH)));
             var tool = ToolSpecification.builder().name("read_file").description("Read a file").parameters(
@@ -54,6 +56,7 @@ class SolResponsesModelTest {
             assertThat(request.at("/input/0/content/1/detail").asText()).isEqualTo("high");
             assertThat(request.at("/tools/0/parameters/required/0").asText()).isEqualTo("path");
             assertThat(request.path("max_output_tokens").asInt()).isEqualTo(1024);
+            assertThat(request.at("/reasoning/effort").asText(null)).isEqualTo(effort);
             assertThat(request.has("temperature")).isFalse();
 
             messages.add(first.aiMessage());
@@ -70,6 +73,7 @@ class SolResponsesModelTest {
             assertThat(result.finishReason()).isEqualTo(FinishReason.LENGTH);
             assertThat(result.tokenUsage().outputTokenCount()).isEqualTo(7);
             var second = requests.remove();
+            assertThat(second.at("/reasoning/effort").asText(null)).isEqualTo(effort);
             assertThat(second.has("tools")).isFalse();
             assertThat(second.at("/input/1/encrypted_content").asText()).isEqualTo("opaque");
             assertThat(second.at("/input/2/call_id").asText()).isEqualTo("call_1");
@@ -84,7 +88,7 @@ class SolResponsesModelTest {
         }
     }
 
-    private ChatResponse turn(SolResponsesModel model, List<ChatMessage> messages, List<ToolSpecification> tools,
+    private ChatResponse turn(dev.langchain4j.model.chat.StreamingChatModel model, List<ChatMessage> messages, List<ToolSpecification> tools,
                               StringBuilder text) throws Exception {
         var done = new CompletableFuture<ChatResponse>();
         model.chat(ChatRequest.builder().messages(messages).toolSpecifications(tools).build(), new StreamingChatResponseHandler() {

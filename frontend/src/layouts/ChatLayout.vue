@@ -251,6 +251,19 @@
               title="先制定核查计划，再检索源码交叉验证" @click="deepThinking = !deepThinking">
               {{ deepThinking ? '✓ 深度思考' : '深度思考' }}
             </el-button>
+            <el-dropdown v-if="reasoningLevels.length" trigger="click" :disabled="!canCompose || streaming"
+              @command="selectEffort">
+              <el-button size="small" :disabled="!canCompose || streaming" aria-haspopup="menu">
+                推理强度 · {{ effortLabels[effort] || '默认' }} ▾
+              </el-button>
+              <template #dropdown>
+                <el-dropdown-menu>
+                  <el-dropdown-item v-for="level in ['', ...reasoningLevels]" :key="level" :command="level">
+                    {{ level === effort ? '✓ ' : '' }}{{ effortLabels[level] || '模型默认' }}
+                  </el-dropdown-item>
+                </el-dropdown-menu>
+              </template>
+            </el-dropdown>
             <RelatedProjectPicker v-if="linkedOptions.length" :key="draftKey" v-model="relatedProjectIds"
               :options="linkedOptions" :disabled="!canCompose || streaming" />
           </div>
@@ -362,15 +375,31 @@ const draftKey = computed(() => authStore.user?.id && selectedProjectId.value
 const { draft, files: pendingFiles, clearDraft, clearIfSent } = useComposerDrafts(draftKey);
 const hasImage = computed(() => pendingFiles.value.some(f => /\.(png|jpe?g|webp)$/i.test(f.name)));
 const vision = ref<'UNKNOWN' | 'PASSED' | 'FAILED' | 'loading'>('UNKNOWN');
-watch([selectedProjectId, hasImage], async ([id, images], _, onCleanup) => {
+const reasoningLevels = ref<string[]>([]);
+const effort = ref('');
+const effortLabels: Record<string, string> = { low: '低', medium: '中', high: '高', xhigh: '超高' };
+function effortKey(id: string) {
+  return 'consult.reasoning.' + authStore.user?.id + '.' + id;
+}
+function selectEffort(level: string) {
+  effort.value = level;
+  localStorage.setItem(effortKey(selectedProjectId.value), level);
+}
+watch(selectedProjectId, async (id, _, onCleanup) => {
+  reasoningLevels.value = [];
+  effort.value = '';
   vision.value = 'UNKNOWN';
-  if (!id || !images) return;
+  if (!projects.value.some(p => p.id === id)) return;
   const controller = new AbortController();
   onCleanup(() => controller.abort());
   vision.value = 'loading';
   try {
     const { data } = await http.get('/projects/' + id + '/vision', { signal: controller.signal });
-    if (!controller.signal.aborted) vision.value = data.status;
+    if (controller.signal.aborted) return;
+    vision.value = data.status;
+    reasoningLevels.value = data.reasoningLevels ?? [];
+    const saved = localStorage.getItem(effortKey(id)) || '';
+    if (reasoningLevels.value.includes(saved)) effort.value = saved;
   } catch { if (!controller.signal.aborted) vision.value = 'UNKNOWN'; }
 }, { flush: 'sync' });
 const visionBlocked = computed(() => hasImage.value && ['loading', 'FAILED'].includes(vision.value));
@@ -772,6 +801,7 @@ async function handleSend(event?: MouseEvent): Promise<void> {
   }
   const related = [...relatedProjectIds.value];
   const thinking = deepThinking.value;
+  const selectedEffort = effort.value || undefined;
   const convId = activeConversationId.value ?? await handleNewConversation();
   if (!convId || activeConversationId.value !== convId || runs.has(convId)) return;
   if (sourceKey !== draftKey.value) {
@@ -825,14 +855,14 @@ async function handleSend(event?: MouseEvent): Promise<void> {
         scopeEdits.delete(sourceKey);
         clearIfSent(sourceKey, sentText, files);
       }
-    }, thinking, files, related);
+    }, thinking, files, related, selectedEffort);
   });
 }
 
 async function continueAnswer(target: MessageItem) {
   const id = activeConversationId.value;
   if (!id || runs.has(id) || target.finishReason !== 'LENGTH') return;
-  await deliverAnswer(id, target, (signal, callbacks) => continueAnswerApi(id, target, signal, callbacks));
+  await deliverAnswer(id, target, (signal, callbacks) => continueAnswerApi(id, target, signal, callbacks, effort.value || undefined));
 }
 
 function applySnapshot(id: string, run: ChatRun, snapshot: RunSnapshot) {
