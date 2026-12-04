@@ -7,6 +7,7 @@ import dev.langchain4j.model.chat.StreamingChatModel;
 import dev.langchain4j.model.googleai.GoogleAiGeminiChatModel;
 import dev.langchain4j.model.googleai.GoogleAiGeminiStreamingChatModel;
 import dev.langchain4j.model.openai.OpenAiChatModel;
+import dev.langchain4j.model.openai.OpenAiChatRequestParameters;
 import dev.langchain4j.model.openai.OpenAiStreamingChatModel;
 import org.springframework.stereotype.Component;
 
@@ -58,10 +59,18 @@ public class ChatModelFactory {
         if (cfg.temperature() != null) {
             b.temperature(cfg.temperature());
         }
-        if (maxTokens != null) {
-            b.maxTokens(maxTokens);
-        }
+        b.defaultRequestParameters(openAiTokenLimit(cfg.modelName(), maxTokens));
         return b.build();
+    }
+
+    private OpenAiChatRequestParameters openAiTokenLimit(String modelName, Integer limit) {
+        var parameters = OpenAiChatRequestParameters.builder();
+        if ("gpt-6.2-sol".equals(modelName)) {
+            parameters.maxCompletionTokens(limit);
+        } else {
+            parameters.maxOutputTokens(limit);
+        }
+        return parameters.build();
     }
 
     private ChatModel buildAnthropicChat(
@@ -108,9 +117,7 @@ public class ChatModelFactory {
         if (cfg.temperature() != null) {
             b.temperature(cfg.temperature());
         }
-        if (cfg.maxTokens() != null) {
-            b.maxTokens(cfg.maxTokens());
-        }
+        b.defaultRequestParameters(openAiTokenLimit(cfg.modelName(), cfg.maxTokens()));
         return b.build();
     }
 

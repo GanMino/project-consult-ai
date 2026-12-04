@@ -43,6 +43,22 @@ class ChatModelFactoryTest {
         assertThat(geminiStream).isInstanceOf(GoogleAiGeminiStreamingChatModel.class);
     }
 
+    @Test
+    void usesSolCompletionLimitForProbeAndStreaming() {
+        var sol = config("openai", "https://api.openai.com/v1", "gpt-6.2-sol");
+        var probe = (OpenAiChatModel) factory.createChatModel(sol, "test", Duration.ofSeconds(5), 16);
+        var stream = (OpenAiStreamingChatModel) factory.createStreamingChatModel(sol, "test", Duration.ofSeconds(5));
+        assertThat(probe.defaultRequestParameters().maxCompletionTokens()).isEqualTo(16);
+        assertThat(stream.defaultRequestParameters().maxCompletionTokens()).isEqualTo(1024);
+        assertThat(probe.defaultRequestParameters().maxOutputTokens()).isNull();
+        assertThat(stream.defaultRequestParameters().maxOutputTokens()).isNull();
+
+        var legacy = config("openai", "https://example.org/v1", "gateway-model");
+        var model = (OpenAiChatModel) factory.createChatModel(legacy, "test", Duration.ofSeconds(5), 256);
+        assertThat(model.defaultRequestParameters().maxOutputTokens()).isEqualTo(256);
+        assertThat(model.defaultRequestParameters().maxCompletionTokens()).isNull();
+    }
+
     private LlmConfigEntity config(String protocol, String baseUrl, String modelName) {
         return new LlmConfigEntity(
                 UUID.randomUUID(),
