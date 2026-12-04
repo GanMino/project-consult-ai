@@ -48,6 +48,8 @@ public class ConsultAgentEngine {
     private static final int MAX_ERROR_CHARS = 500;
     private static final TypeReference<Map<String, Object>> MAP_TYPE = new TypeReference<>() {};
 
+    public record ToolProject(UUID id, String name, Path root) {}
+
     public record AskContext(
             UUID userId,
             UUID projectId,
@@ -57,8 +59,15 @@ public class ConsultAgentEngine {
             boolean deepThinking,
             UserMessage input,
             java.util.function.Function<UUID, ChatAttachment> historyAttachment,
-            Integer agentMaxIterations
+            Integer agentMaxIterations,
+            List<ToolProject> projects
     ) {
+        public AskContext(UUID userId, UUID projectId, UUID conversationId, LlmConfigEntity config, String plainApiKey,
+                boolean deepThinking, UserMessage input, java.util.function.Function<UUID, ChatAttachment> historyAttachment,
+                Integer agentMaxIterations) {
+            this(userId, projectId, conversationId, config, plainApiKey, deepThinking, input, historyAttachment,
+                    agentMaxIterations, List.of());
+        }
     }
 
     public record AgentRunResult(
@@ -135,7 +144,14 @@ public class ConsultAgentEngine {
             AgentEventListener listener
     ) {
         List<ChatMessage> messages = new ArrayList<>();
-        messages.add(pruner.buildSystemPrompt(projectName, projectOverview, projectSystemPrompt, canViewCode));
+        var prompt = pruner.buildSystemPrompt(projectName, projectOverview, projectSystemPrompt, canViewCode);
+        boolean joint = ctx.projects().size() > 1;
+        if (joint) {
+            prompt = dev.langchain4j.data.message.SystemMessage.from(prompt.text()
+                    + "\n本轮是联合分析。每个工具描述标明所属工程，仅检索本轮所选工程。用接口、事件、配置键等共同标识核对调用双方。"
+                    + "按工程区分证据，区分源码已验证的连接和仍需运行日志确认的推断。");
+        }
+        messages.add(prompt);
         var referenced = ChatAttachment.references(question, history, ctx.historyAttachment(), ctx.input());
         messages.addAll(pruner.pruneHistory(history, referenced.isEmpty() && ctx.input() == null ? ctx.historyAttachment() : null));
         UserMessage current = ctx.input() == null ? UserMessage.from(question) : ctx.input();
@@ -146,7 +162,24 @@ public class ConsultAgentEngine {
         }
         messages.add(current);
 
-        List<ToolSpecification> toolSpecs = toolExecutor.toolSpecifications();
+        var baseSpecs = toolExecutor.toolSpecifications();
+        List<ToolSpecification> toolSpecs = new ArrayList<>();
+        Map<String, ToolProject> targets = new java.util.HashMap<>();
+        Map<String, String> operations = new java.util.HashMap<>();
+        if (joint) {
+            for (int i = 0; i < ctx.projects().size(); i++) {
+                ToolProject target = ctx.projects().get(i);
+                for (var spec : baseSpecs) {
+                    String name = spec.name() + "_p" + (i + 1);
+                    targets.put(name, target);
+                    operations.put(name, spec.name());
+                    toolSpecs.add(ToolSpecification.builder().name(name).description("工程「" + target.name()
+                            + "」 " + spec.description()).parameters(spec.parameters()).build());
+                }
+            }
+        } else {
+            toolSpecs.addAll(baseSpecs);
+        }
         List<ToolTraceItem> toolTrace = new ArrayList<>();
         CitationCollector citationCollector = new CitationCollector();
         StringBuilder answerBuilder = new StringBuilder();
@@ -222,9 +255,10 @@ public class ConsultAgentEngine {
                 }
 
                 stepCounter++;
-                String toolName = req.name();
+                ToolProject target = targets.get(req.name());
+                String toolName = operations.getOrDefault(req.name(), req.name());
                 Map<String, Object> args = parseArgs(req.arguments());
-                String argsSummary = summarizeArgs(toolName, args);
+                String argsSummary = (target == null ? "" : "【" + target.name() + "】") + summarizeArgs(toolName, args);
 
                 listener.onToolEvent(new ToolTraceItem(stepCounter, toolName, argsSummary, "running", null));
 
@@ -232,7 +266,9 @@ public class ConsultAgentEngine {
                 String status = "done";
                 String resultSummary;
                 try {
-                    toolResult = executeSingleTool(projectRoot, toolName, args, citationCollector);
+                    if (joint && target == null) throw AppException.badRequest("UNKNOWN_TOOL", "请使用本轮所选工程对应的工具");
+                    toolResult = executeSingleTool(target == null ? projectRoot : target.root(), toolName, args, citationCollector, target);
+                    if (target != null) toolResult = "工程：" + target.name() + "\n" + toolResult;
                     resultSummary = summarizeResult(toolResult);
                 } catch (Exception ex) {
                     status = "error";
@@ -419,7 +455,7 @@ public class ConsultAgentEngine {
             Path projectRoot,
             String toolName,
             Map<String, Object> args,
-            CitationCollector citationCollector
+            CitationCollector citationCollector, ToolProject target
     ) {
         return switch (toolName) {
             case "list_dir" -> toolExecutor.listDir(
@@ -435,7 +471,8 @@ public class ConsultAgentEngine {
                         asInteger(args.get("endLine"))
                 );
                 if (!view.binary() && view.totalLines() > 0 && view.endLine() >= view.startLine()) {
-                    citationCollector.recordRead(view.path(), view.startLine(), view.endLine());
+                    citationCollector.recordRead(view.path(), view.startLine(), view.endLine(),
+                            target == null ? null : target.id(), target == null ? null : target.name());
                 }
                 yield toolExecutor.formatReadFileForTool(view);
             }

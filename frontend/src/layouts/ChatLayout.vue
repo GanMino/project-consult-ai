@@ -50,7 +50,7 @@
           @click="selectConversation(conv)"
         >
           <button type="button" class="conv-main" :aria-current="conv.id === activeConversationId ? 'true' : undefined" @click.stop="selectConversation(conv)">
-            <div class="conv-title">{{ conv.title }}</div>
+            <div class="conv-title">{{ conv.title }} <small v-if="conv.relatedProjectIds?.length">联合 {{ conv.relatedProjectIds.length + 1 }} 个工程</small></div>
             <div class="conv-meta">
               <span>{{ conv.projectName }}</span>
               <span v-if="runs.has(conv.id)" class="sk-badge is-running mini-badge">生成中</span>
@@ -198,13 +198,13 @@
                 <span class="citations-label">参考源码：</span>
                 <button
                   v-for="cit in msg.citations"
-                  :key="`${cit.path}:${cit.startLine}:${cit.endLine}`"
+                  :key="`${cit.projectId || ''}:${cit.path}:${cit.startLine}:${cit.endLine}`"
                   type="button"
                   class="citation-pill"
                   :disabled="Boolean(activeConversation?.projectDeleted)"
                   @click="openCitation(cit)"
                 >
-                  <span class="sk-mono">{{ cit.path }}</span>
+                  <span class="sk-mono">{{ cit.projectName ? cit.projectName + ' / ' : '' }}{{ cit.path }}</span>
                   <span class="tabular-nums cit-range">:{{ cit.startLine }}-{{ cit.endLine }}</span>
                 </button>
               </div>
@@ -250,6 +250,11 @@
             title="先制定核查计划，再检索源码交叉验证" @click="deepThinking = !deepThinking">
             {{ deepThinking ? '✓ 深度思考' : '深度思考' }}
           </el-button>
+          <el-select v-if="linkedOptions.length" v-model="relatedProjectIds" multiple :multiple-limit="2"
+            size="small" filterable clearable aria-label="关联工程" placeholder="关联工程（最多 2 个）"
+            :disabled="!canCompose || streaming" style="width: min(340px, 100%); margin: 4px">
+            <el-option v-for="option in linkedOptions" :key="option.id" :value="option.id" :label="option.name" />
+          </el-select>
           <div v-if="pendingFiles.length" class="pending-attachments">
             <MessageAttachment v-for="(file, i) in pendingFiles" :key="file.name" draft :file="file"
               :attachment="{ name: file.name, mediaType: file.type }" @remove="pendingFiles = pendingFiles.filter((_, index) => index !== i)" />
@@ -447,8 +452,8 @@ function attachFiles(files: File[]) {
       file = new File([file], (file.name || '截图') + '.' + imageExtensions[file.type], { type: file.type });
     }
     const ext = '.' + file.name.split('.').pop()?.toLowerCase();
-    if (!acceptedFiles.split(',').includes(ext) || !file.size || file.size > 2 * 1024 * 1024) {
-      ElMessage.error(file.name + '：请选择 2 MiB 以内的 PNG、JPEG、WebP 图片或 UTF-8 文本、代码文件');
+    if (!acceptedFiles.split(',').includes(ext) || !file.size || file.size > 100 * 1024 * 1024) {
+      ElMessage.error(file.name + '：请选择 100 MiB 以内的 PNG、JPEG、WebP 图片或 UTF-8 文本、代码文件');
       return;
     }
     const base = file.name.slice(0, -ext.length);
@@ -459,14 +464,6 @@ function attachFiles(files: File[]) {
   }
   pendingFiles.value = next;
   return true;
-}
-function encodeFile(file: File): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onload = () => resolve(String(reader.result).split(',')[1]);
-    reader.onerror = () => reject(new Error('附件读取失败'));
-    reader.readAsDataURL(file);
-  });
 }
 interface ChatRun {
   messages: MessageItem[];
@@ -502,6 +499,19 @@ const activeConversation = computed(
   () => conversations.value.find((item) => item.id === activeConversationId.value) ?? null
 );
 
+const scopeEdits = reactive(new Map<string, string[]>());
+const relatedProjectIds = computed({
+  get: () => scopeEdits.get(draftKey.value) ?? activeConversation.value?.relatedProjectIds ?? [],
+  set: (ids: string[]) => { scopeEdits.set(draftKey.value, ids); }
+});
+const linkedOptions = computed(() => {
+  const options = projects.value.filter(p => p.id !== selectedProjectId.value).map(p => ({ id: p.id, name: p.name }));
+  for (const id of relatedProjectIds.value) {
+    if (!options.some(p => p.id === id)) options.push({ id, name: '已不可用 · ' + id.slice(0, 8) });
+  }
+  return options;
+});
+
 const canCompose = computed(() => {
   if (activeConversation.value?.projectDeleted) {
     return false;
@@ -510,7 +520,7 @@ const canCompose = computed(() => {
 });
 
 const drawerProjectId = computed(
-  () => activeConversation.value?.projectId ?? (selectedProjectId.value || null)
+  () => activeCitation.value?.projectId ?? activeConversation.value?.projectId ?? (selectedProjectId.value || null)
 );
 
 const canViewCodeForActive = computed(() => {
@@ -531,6 +541,7 @@ function prepareRevisionCheck(answerIndex: number) {
   const prior = messages.value.slice(0, answerIndex).reverse().find(m => m.role === 'user');
   if (!prior) return;
   const names = (prior.attachments ?? []).map(file => file.name);
+  relatedProjectIds.value = [...(messages.value[answerIndex].relatedProjectIds ?? [])];
   const revision = messages.value[answerIndex].sourceRevision;
   const request = [
     '请基于当前工程版本重新核查下面的问题，并重新读取相关实现。',
@@ -759,11 +770,14 @@ async function handleSend(event?: MouseEvent): Promise<void> {
     ElMessage.warning('提问正文最多支持 16000 个字符，请将长文本作为附件发送');
     return;
   }
+  const related = [...relatedProjectIds.value];
   const thinking = deepThinking.value;
   const convId = activeConversationId.value ?? await handleNewConversation();
   if (!convId || activeConversationId.value !== convId || runs.has(convId)) return;
   if (sourceKey !== draftKey.value) {
     clearIfSent(sourceKey, sentText, files);
+    scopeEdits.delete(sourceKey);
+    relatedProjectIds.value = related;
     sourceKey = draftKey.value;
     draft.value = sentText;
     pendingFiles.value = files;
@@ -790,6 +804,7 @@ async function handleSend(event?: MouseEvent): Promise<void> {
     id: `temp-a-${Date.now()}`,
     conversationId: convId,
     role: 'assistant',
+    relatedProjectIds: related,
     content: '',
     toolTrace: [],
     citations: [],
@@ -804,10 +819,13 @@ async function handleSend(event?: MouseEvent): Promise<void> {
 
   userScrolledUp.value = false;
   await deliverAnswer(convId, target, async (signal, callbacks) => {
-    const uploads = await Promise.all(files.map(async file => ({ name: file.name, data: await encodeFile(file) })));
     await streamAskApi(convId, question, signal, {
-      ...callbacks, onAccepted: () => clearIfSent(sourceKey, sentText, files)
-    }, thinking, uploads);
+      ...callbacks, onAccepted: () => {
+        if (currentConv) currentConv.relatedProjectIds = related;
+        scopeEdits.delete(sourceKey);
+        clearIfSent(sourceKey, sentText, files);
+      }
+    }, thinking, files, related);
   });
 }
 

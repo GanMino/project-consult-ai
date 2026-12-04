@@ -32,6 +32,7 @@ import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
 import org.springframework.test.context.TestPropertySource;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
+import org.springframework.mock.web.MockMultipartFile;
 import org.springframework.test.web.servlet.MockMvc;
 
 import java.nio.charset.StandardCharsets;
@@ -55,6 +56,7 @@ import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.multipart;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
@@ -83,6 +85,31 @@ class ConsultStreamAndControllersTest {
 
     @MockitoBean
     private ConsultService consultService;
+
+    @Test
+    void accepts100MiBAttachmentAndRejectsOneExtraByte() throws Exception {
+        UUID conversation = UUID.randomUUID();
+        SysUser user = new SysUser(UUID.randomUUID(), "alice", "hash", "USER", "ACTIVE", 1, OffsetDateTime.now());
+        when(userRepository.findById(user.id())).thenReturn(Optional.of(user));
+        String token = jwtService.issueToken(user);
+        var metadata = new MockMultipartFile("request", "blob", "application/json",
+                "{\"question\":\"read\"}".getBytes(StandardCharsets.UTF_8));
+        int limit = 100 * 1024 * 1024;
+        var data = new byte[limit];
+        java.util.Arrays.fill(data, (byte) 'x');
+        var file = new MockMultipartFile("files", "运行.log", "text/plain", data);
+        mockMvc.perform(multipart("/api/conversations/{id}/ask", conversation).file(metadata).file(file)
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + token))
+                .andExpect(status().isOk());
+        Mockito.verify(consultService).askStream(any(), eq(conversation), eq("read"), eq(false),
+                Mockito.<List<ChatAttachment>>argThat(files -> files.size() == 1
+                        && files.getFirst().info().name().equals("运行.log") && files.getFirst().data().length == limit), any());
+
+        var tooLarge = new MockMultipartFile("files", "over.log", "text/plain", new byte[limit + 1]);
+        mockMvc.perform(multipart("/api/conversations/{id}/ask", conversation).file(metadata).file(tooLarge)
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + token))
+                .andExpect(status().isBadRequest()).andExpect(jsonPath("$.code").value("INVALID_ATTACHMENT"));
+    }
 
     @Test
     void enforcesOwnership404AndDeletedProjectReadOnlyAndConflict409ViaHttp() throws Exception {

@@ -21,7 +21,7 @@ public class ConversationSearchRepository {
                           OffsetDateTime before, UUID beforeId, int limit) {
         // Latest matching message per conversation. References, tool traces and attachment bytes never enter the search.
         var statement = jdbc.sql("""
-                SELECT c.id, c.title, c.created_at, p.name, p.deleted_at IS NOT NULL AS deleted,
+                SELECT c.related_projects, c.id, c.title, c.created_at, p.name, p.deleted_at IS NOT NULL AS deleted,
                        p.citation_visibility, hit.message_id, coalesce(hit.field, 'title') AS field,
                        coalesce(hit.excerpt, c.title) AS excerpt
                 FROM conversation c
@@ -57,7 +57,7 @@ public class ConversationSearchRepository {
         return statement.query((rs, row) -> new Hit(
                 new ConversationDto(rs.getObject("id", UUID.class), projectId, rs.getString("name"),
                         rs.getBoolean("deleted"), ProjectEntity.allowsCodeLocations(rs.getString("citation_visibility"), role),
-                        rs.getString("title"), rs.getObject("created_at", OffsetDateTime.class)),
+                        rs.getString("title"), rs.getObject("created_at", OffsetDateTime.class), List.of((UUID[]) rs.getArray("related_projects").getArray())),
                 rs.getObject("message_id", UUID.class), rs.getString("field"), rs.getString("excerpt"))).list();
     }
 }

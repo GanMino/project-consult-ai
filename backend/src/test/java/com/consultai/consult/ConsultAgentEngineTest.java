@@ -63,6 +63,43 @@ class ConsultAgentEngineTest {
     }
 
     @Test
+    void scopesReadsAndCitationsToSelectedProjectsWithinOneRound() throws Exception {
+        Path second = Files.createTempDirectory(projectRoot, "consumer");
+        Files.createDirectories(second.resolve("src"));
+        Files.writeString(second.resolve("src/Main.java"), "sender.consume(APPROVAL_EVENT);");
+        var producer = new ConsultAgentEngine.ToolProject(askCtx.projectId(), "审批系统", projectRoot);
+        var consumer = new ConsultAgentEngine.ToolProject(UUID.randomUUID(), "消息中心", second);
+        var ctx = new ConsultAgentEngine.AskContext(askCtx.userId(), producer.id(), askCtx.conversationId(),
+                askCtx.config(), "", false, null, null, 1, List.of(producer, consumer));
+        var engine = new ConsultAgentEngine(toolExecutor, pruner, callLogRepository, new ObjectMapper(), new AppProperties());
+        var requests = new ArrayList<ChatRequest>();
+        StreamingChatModel model = new StreamingChatModel() {
+            @Override public void chat(ChatRequest request, StreamingChatResponseHandler handler) {
+                requests.add(request);
+                if (requests.size() == 1) {
+                    var reads = List.of("read_file_p1", "read_file_p2", "read_file_p3").stream().map(tool ->
+                            ToolExecutionRequest.builder().id(tool).name(tool)
+                                    .arguments("{\"path\":\"src/Main.java\"}").build()).toList();
+                    handler.onCompleteResponse(ChatResponse.builder().aiMessage(AiMessage.from(reads)).build());
+                } else {
+                    handler.onCompleteResponse(ChatResponse.builder().aiMessage(AiMessage.from("已核对")).build());
+                }
+            }
+        };
+        var result = engine.run(model, projectRoot, producer.name(), null, List.of(), "追踪消息", ctx,
+                new AtomicBoolean(), new ConsultAgentEngine.AgentEventListener() {
+                    public void onToolEvent(ToolTraceItem item) {}
+                    public void onDelta(String text) {}
+                });
+        assertThat(requests).hasSize(2);
+        assertThat(requests.getFirst().toolSpecifications()).hasSize(6);
+        assertThat(requests.getLast().toolSpecifications()).isNullOrEmpty();
+        assertThat(requests.getLast().messages().toString()).contains("public class Main", "sender.consume", "工具执行失败");
+        assertThat(result.citations()).extracting(FileCitation::projectId).containsExactly(producer.id(), consumer.id());
+        assertThat(result.citations()).extracting(FileCitation::path).containsOnly("src/Main.java");
+    }
+
+    @Test
     void lengthLimitedAnswerContinuesWithoutDuplicatingPrefixOrStartingAnotherToolLoop() {
         var engine = new ConsultAgentEngine(toolExecutor, pruner, callLogRepository, new ObjectMapper(), new AppProperties());
         List<ChatRequest> requests = new ArrayList<>();

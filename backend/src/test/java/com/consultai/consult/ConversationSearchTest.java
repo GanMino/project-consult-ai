@@ -51,6 +51,28 @@ class ConversationSearchTest {
         return id;
     }
 
+    @Test void jointScopeIsOwnedByPrimaryProjectAndEachAnswerKeepsItsScope() {
+        var primary = project();
+        var secondary = project();
+        var conv = conversation(user, primary, "联合");
+        var messages = new MessageRepository(jdbc, new com.fasterxml.jackson.databind.ObjectMapper());
+        var conversations = new ConversationRepository(jdbc);
+        messages.insertScopedQuestion(UUID.randomUUID(), conv, "分析", java.util.List.of(), java.util.List.of(secondary));
+        var result = new ConsultAgentEngine.AgentRunResult("结果", java.util.List.of(),
+                java.util.List.of(new FileCitation("route.java", 1, 2, secondary, "消息中心")), false);
+        messages.saveAnswer(UUID.randomUUID(), conv, result, "STOP", "审批系统 v1 ｜ 消息中心 v2", false, java.util.List.of(secondary));
+        assertThat(conversations.findByUser(user, secondary)).isEmpty();
+        assertThat(conversations.findByUser(user, primary).getFirst().relatedProjectIds()).containsExactly(secondary);
+        messages.insertScopedQuestion(UUID.randomUUID(), conv, "仅主工程", java.util.List.of(), java.util.List.of());
+        assertThat(conversations.findByIdAndUser(conv, user).orElseThrow().relatedProjectIds()).isEmpty();
+        assertThat(messages.findByConversationId(conv)).filteredOn(m -> m.role().equals("assistant"))
+                .singleElement().satisfies(m -> {
+                    assertThat(m.relatedProjectIds()).containsExactly(secondary);
+                    assertThat(m.sourceRevision()).contains("消息中心 v2");
+                    assertThat(m.citations()).isEqualTo(result.citations());
+                });
+    }
+
     @Test void searchUsesLiteralVisibleTextAndMetadataWithinOwnerAndProject() {
         UUID project = project();
         UUID conv = conversation(user, project, "排他网关");

@@ -1,6 +1,11 @@
 package com.consultai.consult;
 
 import com.consultai.auth.AuthenticatedUser;
+import com.consultai.common.AppException;
+import org.springframework.web.multipart.MultipartFile;
+import org.springframework.web.bind.annotation.RequestPart;
+import java.io.IOException;
+import java.util.ArrayList;
 import jakarta.servlet.http.HttpServletResponse;
 import jakarta.validation.Valid;
 import org.springframework.http.HttpStatus;
@@ -79,14 +84,40 @@ public class ConsultController {
                 .header("Cache-Control", "private, no-store").body(file.data());
     }
 
-    @PostMapping(value = "/{id}/ask", produces = MediaType.TEXT_EVENT_STREAM_VALUE)
+    @PostMapping(value = "/{id}/ask", consumes = MediaType.APPLICATION_JSON_VALUE, produces = MediaType.TEXT_EVENT_STREAM_VALUE)
     public SseEmitter ask(
             @AuthenticationPrincipal AuthenticatedUser user,
             @PathVariable UUID id,
             @Valid @RequestBody AskRequest request,
             HttpServletResponse response
     ) {
-        return consultService.askStream(user, id, request.question(), request.deepThinking(), request.files(), response);
+        return askFiles(user, id, request, request.files(), response);
+    }
+
+    @PostMapping(value = "/{id}/ask", consumes = MediaType.MULTIPART_FORM_DATA_VALUE, produces = MediaType.TEXT_EVENT_STREAM_VALUE)
+    public SseEmitter askWithFiles(@AuthenticationPrincipal AuthenticatedUser user, @PathVariable UUID id,
+            @Valid @RequestPart("request") AskRequest request, @RequestPart("files") List<MultipartFile> files,
+            HttpServletResponse response) throws IOException {
+        if (!request.files().isEmpty() || files.size() > 6) {
+            throw AppException.badRequest("INVALID_ATTACHMENT", "请通过文件字段上传附件，每次最多 6 个");
+        }
+        for (MultipartFile file : files) {
+            if (file.isEmpty() || file.getSize() > ChatAttachment.MAX_BYTES) {
+                throw AppException.badRequest("INVALID_ATTACHMENT", "附件大小须在 1 字节至 100 MiB 之间");
+            }
+        }
+        var attachments = new ArrayList<ChatAttachment>(files.size());
+        for (MultipartFile file : files) {
+            attachments.add(new ChatAttachment(file.getOriginalFilename(), file.getBytes()));
+        }
+        return askFiles(user, id, request, attachments, response);
+    }
+
+    private SseEmitter askFiles(AuthenticatedUser user, UUID id, AskRequest request, List<ChatAttachment> files,
+            HttpServletResponse response) {
+        if (request.relatedProjectIds() == null)
+            return consultService.askStream(user, id, request.question(), request.deepThinking(), files, response);
+        return consultService.askStream(user, id, request.question(), request.deepThinking(), files, request.relatedProjectIds(), response);
     }
 
     @GetMapping("/{id}/run")

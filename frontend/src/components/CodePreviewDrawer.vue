@@ -8,7 +8,7 @@
   >
     <template #header>
       <div class="drawer-head">
-        <div class="drawer-path sk-mono">{{ citation?.path ?? '文件预览' }}</div>
+        <div class="drawer-path sk-mono">{{ citation?.projectName ? citation.projectName + ' / ' : '' }}{{ citation?.path ?? '文件预览' }}</div>
         <div class="drawer-actions">
           <span v-if="fileView && !fileView.binary" class="sk-badge is-muted tabular-nums">
             共 {{ fileView.totalLines }} 行
@@ -147,7 +147,9 @@ function isLineHighlighted(lineNo: number): boolean {
   return lineNo >= props.citation.startLine && lineNo <= props.citation.endLine;
 }
 
+let loadVersion = 0;
 async function loadFile(): Promise<void> {
+  const version = ++loadVersion;
   if (!props.visible || !props.projectId || !props.citation) {
     return;
   }
@@ -160,25 +162,25 @@ async function loadFile(): Promise<void> {
   const reqEnd = reqStart + 399;
 
   try {
-    fileView.value = await getProjectFileApi(props.projectId, props.citation.path, reqStart, reqEnd);
+    const loaded = await getProjectFileApi(props.projectId, props.citation.path, reqStart, reqEnd);
+    if (version !== loadVersion) return;
+    fileView.value = loaded;
     await nextTick();
     const firstTarget = codeContainerRef.value?.querySelector('.is-target-line') as HTMLElement | null;
     if (firstTarget && typeof firstTarget.scrollIntoView === 'function') {
       firstTarget.scrollIntoView({ block: 'center', behavior: 'smooth' });
     }
   } catch (err) {
-    errorMsg.value = extractErrorMessage(err, '加载源码文件失败');
+    if (version === loadVersion) errorMsg.value = extractErrorMessage(err, '加载源码文件失败');
   } finally {
-    loading.value = false;
+    if (version === loadVersion) loading.value = false;
   }
 }
 
 watch(
   () => [props.visible, props.projectId, props.citation] as const,
   () => {
-    if (props.visible) {
-      void loadFile();
-    }
+    void loadFile();
   },
   { immediate: true }
 );

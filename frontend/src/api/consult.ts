@@ -2,6 +2,8 @@ import { getStoredToken, http, setStoredToken, type ApiErrorBody } from './http'
 import { SseParser } from '@/utils/sseParser';
 
 export interface FileCitation {
+  projectId?: string;
+  projectName?: string;
   path: string;
   startLine: number;
   endLine: number;
@@ -20,18 +22,19 @@ export interface ConversationItem {
   projectId: string;
   projectName: string;
   projectDeleted: boolean;
+  relatedProjectIds?: string[];
   canViewCode: boolean;
   title: string;
   createdAt: string;
 }
 
 export interface AttachmentInfo { id?: string; name: string; mediaType: string }
-export interface AttachmentUpload { name: string; data: string }
 
 export interface MessageItem {
   id: string;
   conversationId: string;
   role: 'user' | 'assistant';
+  relatedProjectIds?: string[];
   finishReason?: string | null;
   sourceRevision?: string | null;
   attachments?: AttachmentInfo[];
@@ -124,9 +127,16 @@ export async function streamAskApi(
   signal: AbortSignal,
   callbacks: StreamAskCallbacks,
   deepThinking = false,
-  attachments?: AttachmentUpload[]
+  attachments?: File[],
+  relatedProjectIds?: string[]
 ): Promise<void> {
-  return readRunStream(`/api/conversations/${conversationId}/ask`, { question, deepThinking, attachments }, signal, callbacks);
+  const url = `/api/conversations/${conversationId}/ask`;
+  const metadata = JSON.stringify({ question, deepThinking, relatedProjectIds });
+  if (!attachments?.length) return readRunStream(url, metadata, signal, callbacks);
+  const form = new FormData();
+  form.append('request', new Blob([metadata], { type: 'application/json' }));
+  for (const file of attachments) form.append('files', file, file.name);
+  return readRunStream(url, form, signal, callbacks);
 }
 
 export function continueAnswerApi(id: string, message: MessageItem, signal: AbortSignal, callbacks: StreamAskCallbacks) {
@@ -134,12 +144,12 @@ export function continueAnswerApi(id: string, message: MessageItem, signal: Abor
     undefined, signal, callbacks);
 }
 
-async function readRunStream(url: string, body: unknown, signal: AbortSignal, callbacks: StreamAskCallbacks) {
+async function readRunStream(url: string, body: FormData | string | undefined, signal: AbortSignal, callbacks: StreamAskCallbacks) {
   const token = getStoredToken();
   const headers: Record<string, string> = {
-    'Content-Type': 'application/json',
     Accept: 'text/event-stream'
   };
+  if (typeof body === 'string') headers['Content-Type'] = 'application/json';
   if (token) {
     headers.Authorization = `Bearer ${token}`;
   }
@@ -147,7 +157,7 @@ async function readRunStream(url: string, body: unknown, signal: AbortSignal, ca
   const response = await fetch(url, {
     method: 'POST',
     headers,
-    body: JSON.stringify(body),
+    body,
     signal
   });
 

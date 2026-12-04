@@ -15,7 +15,8 @@ public record MessageDto(
         String finishReason,
         String sourceRevision,
         OffsetDateTime createdAt,
-        List<ChatAttachment.Info> attachments
+        List<ChatAttachment.Info> attachments,
+        List<UUID> relatedProjectIds
 ) {
     // Existing clients display the first file through the single-attachment endpoint.
     @JsonProperty("attachment")

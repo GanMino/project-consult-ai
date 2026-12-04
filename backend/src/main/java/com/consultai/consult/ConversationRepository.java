@@ -28,7 +28,7 @@ public class ConversationRepository {
                             SELECT c.id, c.user_id, c.project_id, p.name AS project_name,
                                    (p.deleted_at IS NOT NULL) AS project_deleted,
                                    p.citation_visibility AS project_citation_visibility,
-                                   c.title, c.created_at
+                                   c.title, c.created_at, c.related_projects
                             FROM conversation c
                             JOIN project p ON p.id = c.project_id
                             WHERE c.user_id = ?
@@ -42,7 +42,7 @@ public class ConversationRepository {
                         SELECT c.id, c.user_id, c.project_id, p.name AS project_name,
                                (p.deleted_at IS NOT NULL) AS project_deleted,
                                p.citation_visibility AS project_citation_visibility,
-                               c.title, c.created_at
+                               c.title, c.created_at, c.related_projects
                         FROM conversation c
                         JOIN project p ON p.id = c.project_id
                         WHERE c.user_id = ? AND c.project_id = ?
@@ -59,7 +59,7 @@ public class ConversationRepository {
                         SELECT c.id, c.user_id, c.project_id, p.name AS project_name,
                                (p.deleted_at IS NOT NULL) AS project_deleted,
                                p.citation_visibility AS project_citation_visibility,
-                               c.title, c.created_at
+                               c.title, c.created_at, c.related_projects
                         FROM conversation c
                         JOIN project p ON p.id = c.project_id
                         WHERE c.id = ? AND c.user_id = ?
@@ -106,7 +106,8 @@ public class ConversationRepository {
                 rs.getBoolean("project_deleted"),
                 rs.getString("project_citation_visibility"),
                 rs.getString("title"),
-                rs.getObject("created_at", OffsetDateTime.class)
+                rs.getObject("created_at", OffsetDateTime.class),
+                List.of((UUID[]) rs.getArray("related_projects").getArray())
         );
     }
 }

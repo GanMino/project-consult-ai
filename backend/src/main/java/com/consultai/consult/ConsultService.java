@@ -50,6 +50,7 @@ public class ConsultService {
         final UUID answerId;
         final StringBuilder draft = new StringBuilder();
         final Map<Integer, ToolTraceItem> trace = new java.util.LinkedHashMap<>();
+        List<UUID> related = List.of();
         int round;
         int limit;
         volatile boolean detached;
@@ -135,10 +136,12 @@ public class ConsultService {
     public List<MessageDto> listMessages(AuthenticatedUser user, UUID conversationId) {
         ConversationEntity conv = requireOwnedConversation(user.id(), conversationId);
         boolean canViewCode = ProjectEntity.allowsCodeLocations(conv.projectCitationVisibility(), roleOf(user));
+        var visibility = new java.util.HashMap<UUID, Boolean>();
         return messageRepository.findByConversationId(conversationId).stream()
                 .map(msg -> {
                     MessageDto dto = msg.toDto();
-                    if (canViewCode) {
+                    if (canViewCode && dto.relatedProjectIds().stream().allMatch(id -> visibility.computeIfAbsent(id,
+                            key -> linkedCodeVisible(key, roleOf(user))))) {
                         return dto;
                     }
                     return new MessageDto(
@@ -148,7 +151,7 @@ public class ConsultService {
                             dto.content(),
                             sanitizeToolTrace(dto.toolTrace()),
                             List.of(),
-                            dto.finishReason(), dto.sourceRevision(), dto.createdAt(), dto.attachments()
+                            dto.finishReason(), dto.sourceRevision(), dto.createdAt(), dto.attachments(), dto.relatedProjectIds()
                     );
                 })
                 .toList();
@@ -188,12 +191,17 @@ public class ConsultService {
             List<ChatAttachment> attachments,
             HttpServletResponse response
     ) {
-        return start(user, conversationId, rawQuestion, deepThinking, attachments, null, 0, response);
+        return start(user, conversationId, rawQuestion, deepThinking, attachments, null, null, 0, response);
+    }
+
+    public SseEmitter askStream(AuthenticatedUser user, UUID conversationId, String rawQuestion, boolean deepThinking,
+            List<ChatAttachment> attachments, List<UUID> related, HttpServletResponse response) {
+        return start(user, conversationId, rawQuestion, deepThinking, attachments, related, null, 0, response);
     }
 
     public SseEmitter continueAnswer(AuthenticatedUser user, UUID conversationId, UUID messageId,
             int offset, HttpServletResponse response) {
-        return start(user, conversationId, "续写", false, List.of(), messageId, offset, response);
+        return start(user, conversationId, "续写", false, List.of(), null, messageId, offset, response);
     }
 
     public record RunSnapshot(boolean active, UUID messageId, String content, List<ToolTraceItem> toolTrace,
@@ -207,17 +215,29 @@ public class ConsultService {
         synchronized (stream.sendLock) {
             List<ToolTraceItem> tools = List.copyOf(stream.trace.values());
             return new RunSnapshot(true, stream.answerId, stream.draft.toString(),
-                    canView ? tools : sanitizeToolTrace(tools), stream.round, stream.limit);
+                    canView && stream.related.stream().allMatch(id -> linkedCodeVisible(id, roleOf(user))) ? tools : sanitizeToolTrace(tools), stream.round, stream.limit);
         }
     }
 
     private SseEmitter start(AuthenticatedUser user, UUID conversationId, String rawQuestion, boolean deepThinking,
-            List<ChatAttachment> attachments, UUID resumeId, int offset, HttpServletResponse response) {
+            List<ChatAttachment> attachments, List<UUID> requested, UUID resumeId, int offset, HttpServletResponse response) {
         UUID userId = user.id();
         String userRole = roleOf(user);
         ConversationEntity conversation = requireOwnedConversation(userId, conversationId);
         ProjectEntity project = requireReadyActiveProject(conversation.projectId());
-        boolean canViewCode = project.allowsCodeLocationsFor(userRole);
+        List<UUID> related = requested == null ? conversation.relatedProjectIds() : new java.util.ArrayList<>(requested);
+        if (related.size() > 2 || related.stream().anyMatch(java.util.Objects::isNull) || related.contains(project.id()) || new java.util.HashSet<>(related).size() != related.size())
+            throw AppException.badRequest("INVALID_PROJECT_SCOPE", "最多关联两个不同的工程，主工程已自动包含");
+        List<ProjectEntity> scope = new java.util.ArrayList<>();
+        scope.add(project);
+        for (UUID id : related) scope.add(requireReadyActiveProject(id));
+        if (!related.isEmpty()) {
+            for (ProjectEntity member : scope) {
+                if (member.rootPath() == null || !java.nio.file.Files.isDirectory(Path.of(member.rootPath())))
+                    throw AppException.badRequest("PROJECT_ROOT_UNAVAILABLE", member.name() + "：源码目录不可用");
+            }
+        }
+        boolean canViewCode = scope.stream().allMatch(member -> member.allowsCodeLocationsFor(userRole));
 
         if (rawQuestion == null || rawQuestion.isBlank()) {
             throw AppException.badRequest("EMPTY_QUESTION", "提问内容不能为空");
@@ -234,6 +254,7 @@ public class ConsultService {
 
         SseEmitter emitter = new SseEmitter(SSE_TIMEOUT_MS);
         ActiveStream activeStream = new ActiveStream(emitter, resumeId != null ? resumeId : UUID.randomUUID());
+        activeStream.related = List.copyOf(related);
         if (activeStreams.putIfAbsent(conversationId, activeStream) != null) {
             throw AppException.conflict("CONVERSATION_BUSY", "当前会话正在生成回答，请等待完成或点击停止生成");
         }
@@ -243,7 +264,9 @@ public class ConsultService {
             historyBeforeTurn = messageRepository.findByConversationId(conversationId);
             if (resumeId == null) {
                 UUID messageId = UUID.randomUUID();
-                if (input == null) {
+                if (!related.equals(conversation.relatedProjectIds())) {
+                    messageRepository.insertScopedQuestion(messageId, conversationId, question, attachments, related);
+                } else if (input == null) {
                     messageRepository.insert(messageId, conversationId, "user", question, null, null, OffsetDateTime.now(ZoneOffset.UTC));
                 } else {
                     messageRepository.insertWithAttachments(messageId, conversationId, question, attachments);
@@ -282,7 +305,7 @@ public class ConsultService {
 
         try {
             consultStreamExecutor.execute(() -> runAgentStream(
-                    userId, canViewCode, conversationId, project, config, plainApiKey, historyBeforeTurn,
+                    userId, canViewCode, conversationId, project, scope, config, plainApiKey, historyBeforeTurn,
                     question, deepThinking, input, activeStream, heartbeat, resumeId != null
             ));
         } catch (RuntimeException ex) {
@@ -313,6 +336,7 @@ public class ConsultService {
             boolean canViewCode,
             UUID conversationId,
             ProjectEntity project,
+            List<ProjectEntity> scope,
             LlmConfigEntity config,
             String plainApiKey,
             List<MessageEntity> history,
@@ -325,11 +349,14 @@ public class ConsultService {
     ) {
         String revision = null;
         try {
-            revision = continuation ? history.getLast().sourceRevision() : SourceRevision.capture(project);
+            var versions = new java.util.LinkedHashMap<UUID, String>();
+            if (!continuation) scope.forEach(member -> versions.put(member.id(), SourceRevision.capture(member)));
+            revision = continuation ? history.getLast().sourceRevision() : scopeRevision(scope, versions);
             StreamingChatModel model = chatModelFactory.createStreamingChatModel(config, plainApiKey, LLM_HTTP_TIMEOUT);
             ConsultAgentEngine.AskContext ctx = new ConsultAgentEngine.AskContext(
                     userId, project.id(), conversationId, config, plainApiKey, deepThinking, input,
-                    id -> messageRepository.attachment(conversationId, id), project.agentMaxIterations()
+                    id -> messageRepository.attachment(conversationId, id), project.agentMaxIterations(),
+                    scope.stream().map(p -> new ConsultAgentEngine.ToolProject(p.id(), p.name(), Path.of(p.rootPath()))).toList()
             );
 
             ConsultAgentEngine.AgentEventListener listener = new ConsultAgentEngine.AgentEventListener() {
@@ -377,8 +404,11 @@ public class ConsultService {
                             project.systemPrompt(), canViewCode, history, question, ctx, activeStream.cancelled, listener);
 
             String finish = activeStream.cancelled.get() || result.cancelled() ? "CANCELLED" : result.finishReason();
-            if (!continuation) revision = SourceRevision.finish(project, revision);
-            messageRepository.saveAnswer(activeStream.answerId, conversationId, result, finish, revision, continuation);
+            if (!continuation) {
+                scope.forEach(member -> versions.put(member.id(), SourceRevision.finish(member, versions.get(member.id()))));
+                revision = scopeRevision(scope, versions);
+            }
+            messageRepository.saveAnswer(activeStream.answerId, conversationId, result, finish, revision, continuation, activeStream.related);
             var done = new java.util.HashMap<String, Object>();
             done.put("messageId", activeStream.answerId);
             done.put("finishReason", finish);
@@ -394,7 +424,7 @@ public class ConsultService {
                     partial = new ConsultAgentEngine.AgentRunResult(body, List.copyOf(activeStream.trace.values()), List.of(), false);
                 }
                 try {
-                    messageRepository.saveAnswer(activeStream.answerId, conversationId, partial, "ERROR", revision, false);
+                    messageRepository.saveAnswer(activeStream.answerId, conversationId, partial, "ERROR", revision, false, activeStream.related);
                 } catch (RuntimeException saveFailure) {
                     org.slf4j.LoggerFactory.getLogger(ConsultService.class).warn("Could not persist failed answer {}", activeStream.answerId);
                 }
@@ -446,14 +476,24 @@ public class ConsultService {
                 .orElseThrow(() -> AppException.notFound("CONVERSATION_NOT_FOUND", "会话不存在"));
     }
 
+    private boolean linkedCodeVisible(UUID id, String role) {
+        return projectRepository.findActiveById(id).map(p -> p.allowsCodeLocationsFor(role)).orElse(false);
+    }
+
+    private String scopeRevision(List<ProjectEntity> scope, Map<UUID, String> versions) {
+        if (scope.size() == 1) return versions.get(scope.getFirst().id());
+        return scope.stream().map(p -> p.name() + " · " + java.util.Objects.toString(versions.get(p.id()), "版本未能核实"))
+                .collect(java.util.stream.Collectors.joining(" ｜ "));
+    }
+
     private ProjectEntity requireReadyActiveProject(UUID projectId) {
         ProjectEntity project = projectRepository.findByIdIncludingDeleted(projectId)
-                .orElseThrow(() -> AppException.badRequest("PROJECT_NOT_FOUND", "工程不存在"));
+                .orElseThrow(() -> AppException.badRequest("PROJECT_NOT_FOUND", "工程不存在：" + projectId));
         if (project.isDeleted()) {
-            throw AppException.badRequest("PROJECT_DELETED", "工程已被管理员移除，历史会话仅限只读浏览");
+            throw AppException.badRequest("PROJECT_DELETED", project.name() + " 已被移除");
         }
         if (!"READY".equals(project.status())) {
-            throw AppException.badRequest("PROJECT_NOT_READY", "工程当前尚未就绪（status=" + project.status() + "）");
+            throw AppException.badRequest("PROJECT_NOT_READY", project.name() + " 尚未就绪（status=" + project.status() + "）");
         }
         return project;
     }

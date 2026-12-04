@@ -20,7 +20,7 @@ import java.util.HexFormat;
 import java.util.Locale;
 
 public record ChatAttachment(String name, byte[] data) {
-    public static final int MAX_BYTES = 2 * 1024 * 1024;
+    public static final int MAX_BYTES = 100 * 1024 * 1024;
     public record Info(String name, String mediaType, UUID id) {}
 
     public static UserMessage message(String question, List<ChatAttachment> files) {
@@ -58,7 +58,7 @@ public record ChatAttachment(String name, byte[] data) {
         if (name == null || name.isBlank() || name.length() > 200 || name.matches("(?s).*[\\p{Cntrl}/\\\\].*"))
             throw invalid("附件名称无效");
         if (data == null || data.length == 0 || data.length > MAX_BYTES)
-            throw invalid("附件大小须在 1 字节至 2 MiB 之间");
+            throw invalid("附件大小须在 1 字节至 100 MiB 之间");
         String ext = name.substring(name.lastIndexOf('.') + 1).toLowerCase(Locale.ROOT);
         String type = switch (ext) {
             case "png" -> "image/png";
@@ -89,7 +89,11 @@ public record ChatAttachment(String name, byte[] data) {
         boolean logFile = name.toLowerCase(Locale.ROOT).endsWith(".log");
         String text = decodeText(logFile);
         if (text.length() > 32000) {
-            if (!logFile) throw invalid(name + "：文本附件最多支持 32,000 个字符");
+            if (!logFile) {
+                return UserMessage.from(label + "\n长文本摘录（原文件共 " + text.length() + " 个字符）：\n"
+                        + text.substring(0, safeBoundary(text, 16000)) + "\n[… 已省略 …]\n"
+                        + text.substring(safeBoundary(text, text.length() - 15000)));
+            }
             return UserMessage.from(label + "\n长日志摘录（原文件共 " + text.length()
                     + " 个字符，仅展示开头、匹配到的异常附近及结尾，部分内容已省略）：\n" + excerptLog(text));
         }

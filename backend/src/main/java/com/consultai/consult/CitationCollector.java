@@ -15,12 +15,16 @@ public class CitationCollector {
 
     private static final class Entry {
         final String path;
+        final java.util.UUID projectId;
+        final String projectName;
         int startLine;
         int endLine;
         int readCount;
         final int order;
 
-        Entry(String path, int startLine, int endLine, int order) {
+        Entry(String path, int startLine, int endLine, int order, java.util.UUID projectId, String projectName) {
+            this.projectId = projectId;
+            this.projectName = projectName;
             this.path = path;
             this.startLine = startLine;
             this.endLine = endLine;
@@ -33,14 +37,19 @@ public class CitationCollector {
     private int sequence = 0;
 
     public void recordRead(String path, int startLine, int endLine) {
+        recordRead(path, startLine, endLine, null, null);
+    }
+
+    public void recordRead(String path, int startLine, int endLine, java.util.UUID projectId, String projectName) {
         if (path == null || path.isBlank()) {
             return;
         }
         int safeStart = Math.max(1, startLine);
         int safeEnd = Math.max(safeStart, endLine);
-        Entry existing = byPath.get(path);
+        String key = projectId + ":" + path;
+        Entry existing = byPath.get(key);
         if (existing == null) {
-            byPath.put(path, new Entry(path, safeStart, safeEnd, sequence++));
+            byPath.put(key, new Entry(path, safeStart, safeEnd, sequence++, projectId, projectName));
         } else {
             existing.startLine = Math.min(existing.startLine, safeStart);
             existing.endLine = Math.max(existing.endLine, safeEnd);
@@ -53,7 +62,7 @@ public class CitationCollector {
                 .sorted(Comparator.<Entry>comparingInt(e -> e.readCount).reversed()
                         .thenComparingInt(e -> e.order))
                 .limit(MAX_CITATIONS)
-                .map(e -> new FileCitation(e.path, e.startLine, e.endLine))
+                .map(e -> new FileCitation(e.path, e.startLine, e.endLine, e.projectId, e.projectName))
                 .toList();
     }
 }
