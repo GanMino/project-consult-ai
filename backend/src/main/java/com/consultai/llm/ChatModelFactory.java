@@ -42,7 +42,9 @@ public class ChatModelFactory {
                 .orElseThrow(() -> new IllegalArgumentException("Unsupported protocol: " + config.protocol()));
 
         return switch (protocol) {
-            case OPENAI -> buildOpenAiStreaming(config, plainApiKey, timeout);
+            case OPENAI -> "gpt-6.2-sol".equals(config.modelName())
+                    ? new SolResponsesModel(config, plainApiKey, timeout)
+                    : buildOpenAiStreaming(config, plainApiKey, timeout);
             case ANTHROPIC -> buildAnthropicStreaming(config, plainApiKey, timeout);
             case GEMINI -> buildGeminiStreaming(config, plainApiKey, timeout);
         };

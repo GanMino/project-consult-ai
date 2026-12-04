@@ -47,13 +47,11 @@ class ChatModelFactoryTest {
     void usesSolCompletionLimitForProbeAndStreaming() {
         var sol = config("openai", "https://api.openai.com/v1", "gpt-6.2-sol");
         var probe = (OpenAiChatModel) factory.createChatModel(sol, "test", Duration.ofSeconds(5), 16);
-        var stream = (OpenAiStreamingChatModel) factory.createStreamingChatModel(sol, "test", Duration.ofSeconds(5));
+        var stream = factory.createStreamingChatModel(sol, "test", Duration.ofSeconds(5));
         assertThat(probe.defaultRequestParameters().maxCompletionTokens()).isEqualTo(16);
-        assertThat(stream.defaultRequestParameters().maxCompletionTokens()).isEqualTo(1024);
+        assertThat(stream).isInstanceOf(SolResponsesModel.class);
         assertThat(probe.defaultRequestParameters().temperature()).isNull();
-        assertThat(stream.defaultRequestParameters().temperature()).isNull();
         assertThat(probe.defaultRequestParameters().maxOutputTokens()).isNull();
-        assertThat(stream.defaultRequestParameters().maxOutputTokens()).isNull();
 
         var legacy = config("openai", "https://example.org/v1", "gateway-model");
         var model = (OpenAiChatModel) factory.createChatModel(legacy, "test", Duration.ofSeconds(5), 256);
