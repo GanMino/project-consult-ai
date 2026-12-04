@@ -3,6 +3,7 @@
 </template>
 
 <script setup lang="ts">
+import { copyText } from '@/utils/clipboard';
 import { checkScript } from '@/utils/scriptCheck';
 import hljs from 'highlight.js';
 import MarkdownIt from 'markdown-it';
@@ -121,7 +122,7 @@ async function handleContainerClick(event: MouseEvent): Promise<void> {
     return;
   }
   try {
-    await navigator.clipboard.writeText(codeText);
+    await copyText(codeText);
     sakugaFx.kiraAt(copyBtn);
     ElMessage.success('代码已复制');
   } catch {

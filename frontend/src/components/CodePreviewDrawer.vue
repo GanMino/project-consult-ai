@@ -63,6 +63,7 @@
 </template>
 
 <script setup lang="ts">
+import { copyText } from '@/utils/clipboard';
 import hljs from 'highlight.js';
 import { computed, nextTick, ref, watch } from 'vue';
 import { ElMessage } from 'element-plus';
@@ -185,7 +186,7 @@ watch(
 async function copyPath(event: MouseEvent): Promise<void> {
   if (!props.citation?.path) return;
   try {
-    await navigator.clipboard.writeText(props.citation.path);
+    await copyText(props.citation.path);
     sakugaFx.kiraAt(event.currentTarget as HTMLElement);
     ElMessage.success('文件路径已复制');
   } catch {

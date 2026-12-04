@@ -298,6 +298,7 @@
 </template>
 
 <script setup lang="ts">
+import { copyText } from '@/utils/clipboard';
 import { watch, computed, nextTick, onMounted, onUnmounted, reactive, ref } from 'vue';
 import { useRouter } from 'vue-router';
 import { ElMessage, ElMessageBox } from 'element-plus';
@@ -530,7 +531,7 @@ function parsedMessage(msg: MessageItem): ParsedAssistantOutput {
 async function copyAnswerText(answer: string, event?: MouseEvent): Promise<void> {
   if (!answer) return;
   try {
-    await navigator.clipboard.writeText(answer);
+    await copyText(answer);
     if (event?.currentTarget instanceof HTMLElement) {
       sakugaFx.kiraAt(event.currentTarget);
     }
