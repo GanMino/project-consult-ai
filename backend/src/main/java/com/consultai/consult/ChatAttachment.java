@@ -12,6 +12,8 @@ import dev.langchain4j.data.message.TextContent;
 import dev.langchain4j.data.message.UserMessage;
 import java.nio.ByteBuffer;
 import java.nio.charset.CharacterCodingException;
+import java.nio.charset.Charset;
+import java.util.regex.Pattern;
 import java.nio.charset.StandardCharsets;
 import java.util.Base64;
 import java.util.HexFormat;
@@ -84,14 +86,62 @@ public record ChatAttachment(String name, byte[] data) {
             return UserMessage.from(TextContent.from(label),
                     ImageContent.from(Base64.getEncoder().encodeToString(data), info.mediaType(), ImageContent.DetailLevel.HIGH));
         }
-        try {
-            String text = StandardCharsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(data)).toString();
-            if (text.indexOf('\0') >= 0) throw invalid("附件须为 UTF-8 文本");
-            if (text.length() > 32000) throw invalid("文本附件最多支持 32,000 个字符");
-            return UserMessage.from(label + "\n以下是附件原文：\n" + text);
-        } catch (CharacterCodingException e) {
-            throw invalid("附件须为 UTF-8 文本");
+        boolean logFile = name.toLowerCase(Locale.ROOT).endsWith(".log");
+        String text = decodeText(logFile);
+        if (text.length() > 32000) {
+            if (!logFile) throw invalid(name + "：文本附件最多支持 32,000 个字符");
+            return UserMessage.from(label + "\n长日志摘录（原文件共 " + text.length()
+                    + " 个字符，仅展示开头、匹配到的异常附近及结尾，部分内容已省略）：\n" + excerptLog(text));
         }
+        return UserMessage.from(label + "\n以下是附件原文：\n" + text);
+    }
+
+    private String decodeText(boolean logFile) {
+        ByteBuffer bytes = ByteBuffer.wrap(data);
+        Charset charset = StandardCharsets.UTF_8;
+        if (logFile && data.length >= 2 && (bytes.getShort(0) == (short) 0xfeff || bytes.getShort(0) == (short) 0xfffe)) {
+            charset = StandardCharsets.UTF_16;
+        }
+        try {
+            String text;
+            try {
+                text = charset.newDecoder().decode(bytes).toString();
+            } catch (CharacterCodingException ex) {
+                if (!logFile || charset != StandardCharsets.UTF_8) throw ex;
+                bytes.rewind();
+                text = Charset.forName("GB18030").newDecoder().decode(bytes).toString();
+            }
+            if (text.indexOf('\0') >= 0) throw invalid(name + "：文件含有空字符，请确认是文本或导出为 UTF-8");
+            return text.startsWith("\uFEFF") ? text.substring(1) : text;
+        } catch (CharacterCodingException ex) {
+            throw invalid(name + "：无法识别文本编码，请将文件另存为 UTF-8 后重试");
+        }
+    }
+
+    private static final Pattern ERROR_MARKER = Pattern.compile("(?i)\\b(?:ERROR|FATAL|caused by)\\b|Exception\\b|报错|异常");
+
+    private static String excerptLog(String text) {
+        final String gap = "\n[… 已省略 …]\n";
+        int headEnd = safeBoundary(text, 4000);
+        int tailStart = safeBoundary(text, text.length() - 8000);
+        StringBuilder result = new StringBuilder(text.substring(0, headEnd));
+        var matches = ERROR_MARKER.matcher(text);
+        int cursor = headEnd;
+        while (cursor < tailStart && matches.find(cursor) && matches.start() < tailStart) {
+            int from = Math.max(cursor, safeBoundary(text, matches.start() - 300));
+            int to = Math.min(tailStart, safeBoundary(text, matches.end() + 1600));
+            if (result.length() + gap.length() + to - from > 23000) break;
+            if (from > cursor) result.append(gap);
+            result.append(text, from, to);
+            cursor = to;
+        }
+        if (cursor < tailStart) result.append(gap);
+        return result.append(text, tailStart, text.length()).toString();
+    }
+
+    private static int safeBoundary(String text, int index) {
+        int offset = Math.clamp(index, 0, text.length());
+        return offset < text.length() && offset > 0 && Character.isLowSurrogate(text.charAt(offset)) ? offset - 1 : offset;
     }
 
     private static AppException invalid(String message) {

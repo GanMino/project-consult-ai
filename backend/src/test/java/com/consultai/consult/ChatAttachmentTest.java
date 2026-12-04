@@ -33,6 +33,22 @@ class ChatAttachmentTest {
         assertThat(ChatAttachment.message("比较", files).contents()).hasSize(3);
     }
 
+    @Test void readsTwoLargeLogsAndRetainsMiddleErrorsWithoutChangingTheOriginalBytes() {
+        String edge = "INFO heartbeat\n".repeat(16000);
+        String log = edge + "ERROR 审批失败\nCaused by: example.Failure\n" + edge + "最后一行";
+        var gbk = new ChatAttachment("oa.log", log.getBytes(java.nio.charset.Charset.forName("GBK")));
+        var utf8 = new ChatAttachment("api.log", (log + "INFO heartbeat\n".repeat(6800)).getBytes(StandardCharsets.UTF_8));
+        var contents = ChatAttachment.message("分析报错", java.util.List.of(gbk, utf8)).contents();
+        assertThat(contents).hasSize(3);
+        for (var content : contents.subList(1, 3)) {
+            String excerpt = ((dev.langchain4j.data.message.TextContent) content).text();
+            assertThat(excerpt).contains("长日志摘录", "ERROR 审批失败", "example.Failure").hasSizeLessThan(32150);
+        }
+        assertThat(gbk.data()).isEqualTo(log.getBytes(java.nio.charset.Charset.forName("GBK")));
+        assertThat(new ChatAttachment("server.log", "中文日志".getBytes(StandardCharsets.UTF_16)).toMessage("").singleText())
+                .contains("中文日志");
+    }
+
     @Test void rejectsMismatchedImageTypeAndInvalidText() {
         assertThatThrownBy(() -> new ChatAttachment("a.png", new byte[]{1}).toMessage("查看"))
                 .isInstanceOf(AppException.class);

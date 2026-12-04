@@ -129,9 +129,22 @@ class ConsultStreamAndControllersTest {
         mockMvc.perform(post("/api/conversations/" + busyConv + "/ask")
                         .header(HttpHeaders.AUTHORIZATION, "Bearer " + token)
                         .contentType(MediaType.APPLICATION_JSON)
+                        .accept(MediaType.TEXT_EVENT_STREAM)
                         .content("{\"question\":\"hello\"}"))
                 .andExpect(status().isConflict())
                 .andExpect(jsonPath("$.code").value("CONVERSATION_BUSY"));
+
+        String attachmentError = "oa.log：无法识别文本编码，请将文件另存为 UTF-8 后重试";
+        when(consultService.askStream(any(), eq(busyConv), any(), eq(false), any(), any()))
+                .thenThrow(AppException.badRequest("INVALID_ATTACHMENT", attachmentError));
+        mockMvc.perform(post("/api/conversations/" + busyConv + "/ask")
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + token)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .accept(MediaType.TEXT_EVENT_STREAM)
+                        .content("{\"question\":\"分析报错\",\"attachments\":[{\"name\":\"oa.log\",\"data\":\"/w==\"}]}"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.code").value("INVALID_ATTACHMENT"))
+                .andExpect(jsonPath("$.message").value(attachmentError));
     }
 
     @Test
