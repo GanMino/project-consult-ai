@@ -12,7 +12,8 @@ class ChatAttachmentTest {
         var text = new ChatAttachment("输入.csv", "名称,数量".getBytes(StandardCharsets.UTF_8));
         assertThat(text.toMessage("读取").singleText()).contains("名称,数量");
         var png = new ChatAttachment("截图.png", HexFormat.of().parseHex("89504e470d0a1a0a"));
-        assertThat(png.toMessage("查看").contents().get(1)).isInstanceOf(ImageContent.class);
+        assertThat(png.toMessage("查看").contents().get(1)).isInstanceOfSatisfying(ImageContent.class,
+                image -> assertThat(image.detailLevel()).isEqualTo(ImageContent.DetailLevel.HIGH));
     }
 
     @Test void matchesNamedFilesAcrossMessagesAndKeepsNewestCopy() {

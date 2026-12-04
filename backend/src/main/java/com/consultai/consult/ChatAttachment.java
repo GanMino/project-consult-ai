@@ -82,7 +82,7 @@ public record ChatAttachment(String name, byte[] data) {
         String label = question + "\n\n附件：" + name;
         if (info.mediaType().startsWith("image/")) {
             return UserMessage.from(TextContent.from(label),
-                    ImageContent.from(Base64.getEncoder().encodeToString(data), info.mediaType()));
+                    ImageContent.from(Base64.getEncoder().encodeToString(data), info.mediaType(), ImageContent.DetailLevel.HIGH));
         }
         try {
             String text = StandardCharsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(data)).toString();
