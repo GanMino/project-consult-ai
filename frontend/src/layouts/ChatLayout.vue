@@ -403,6 +403,8 @@ function dropAttachment(event: DragEvent) {
   event.preventDefault();
   attachFiles(Array.from(event.dataTransfer.files));
 }
+// Keep in sync with AskRequest.question's @Size constraint.
+const questionLimit = 16_000;
 function pasteAttachment(event: ClipboardEvent) {
   const clipboard = event.clipboardData;
   if (!clipboard) return;
@@ -413,9 +415,24 @@ function pasteAttachment(event: ClipboardEvent) {
       if (file) files.push(file);
     }
   }
-  if (!files.length) return;
+  if (files.length) {
+    event.preventDefault();
+    attachFiles(files);
+    return;
+  }
+  const input = event.target;
+  if (!(input instanceof HTMLTextAreaElement) || !canCompose.value) return;
+  const text = clipboard.getData('text/plain');
+  const remaining = input.value.length - (input.selectionEnd - input.selectionStart);
+  if (!text || remaining + text.replace(/\r\n/g, '\n').length <= questionLimit) return;
   event.preventDefault();
-  attachFiles(files);
+  if (streaming.value) {
+    ElMessage.warning('回答生成中，请在生成结束后粘贴长文本');
+    return;
+  }
+  if (attachFiles([new File([text], '粘贴的文本.log', { type: 'text/plain;charset=utf-8' })])) {
+    ElMessage.success('长文本已添加为 .log 附件');
+  }
 }
 function attachFiles(files: File[]) {
   if (!canCompose.value || streaming.value || !files.length) return;
@@ -441,6 +458,7 @@ function attachFiles(files: File[]) {
     next.push(name === file.name ? file : new File([file], name, { type: file.type }));
   }
   pendingFiles.value = next;
+  return true;
 }
 function encodeFile(file: File): Promise<string> {
   return new Promise((resolve, reject) => {
@@ -737,6 +755,10 @@ async function handleSend(event?: MouseEvent): Promise<void> {
     return;
   }
 
+  if (question.length > questionLimit) {
+    ElMessage.warning('提问正文最多支持 16000 个字符，请将长文本作为附件发送');
+    return;
+  }
   const thinking = deepThinking.value;
   const convId = activeConversationId.value ?? await handleNewConversation();
   if (!convId || activeConversationId.value !== convId || runs.has(convId)) return;
