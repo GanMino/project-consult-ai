@@ -179,6 +179,11 @@
           </p>
         </el-form-item>
 
+        <el-form-item label="单次提问的工具检索轮数上限">
+          <el-input-number v-model="createForm.agentMaxIterations" :min="1" :max="2147483647"
+            :precision="0" :controls="false" :value-on-clear="null" placeholder="跟随系统默认" />
+          <p class="field-hint">留空使用系统默认值{{ capabilities.defaultAgentMaxIterations ? '（' + capabilities.defaultAgentMaxIterations + ' 轮）' : '' }}。</p>
+        </el-form-item>
         <el-form-item label="工程全局 Prompt（可选，约束文案输出）" :error="createErrors.systemPrompt">
           <el-input
             v-model="createForm.systemPrompt"
@@ -194,7 +199,7 @@
           <el-form-item label="Git 仓库地址（仅支持 http:// / https://）" required :error="createErrors.gitUrl">
             <el-input v-model="createForm.gitUrl" placeholder="https://git.example.com/org/repo.git" />
           </el-form-item>
-          <el-form-item label="分支（可选，留空使用远端默认分支）">
+          <el-form-item label="父仓库分支（可选，留空使用远端默认分支）">
             <el-input v-model="createForm.gitBranch" placeholder="main" />
           </el-form-item>
           <el-form-item label="Git Submodule 子模块处理">
@@ -205,6 +210,11 @@
               </span>
             </div>
           </el-form-item>
+          <SubmoduleBranchesEditor
+            v-if="createForm.initSubmodules"
+            v-model="createForm.submoduleBranchRows"
+            :error="createErrors.submoduleBranches"
+          />
           <div class="cred-grid">
             <el-form-item label="用户名（使用 Gogs 令牌时可留空）">
               <el-input v-model="createForm.gitUsername" placeholder="Gogs PAT 留空；账号密码填用户名" />
@@ -258,10 +268,10 @@
           </el-form-item>
         </template>
 
-        <p v-if="createSubmitError" class="form-error">{{ createSubmitError }}</p>
       </el-form>
 
       <template #footer>
+        <p v-if="createSubmitError" class="form-error" role="alert">{{ createSubmitError }}</p>
         <el-button @click="createVisible = false">取消</el-button>
         <el-button type="primary" :loading="saving" @click="submitCreate($event)">确认接入</el-button>
       </template>
@@ -295,6 +305,11 @@
             管理员始终可查看代码位置；普通用户仅在选为「所有用户可见」时展示参考源码与位置信息。
           </p>
         </el-form-item>
+        <el-form-item label="单次提问的工具检索轮数上限">
+          <el-input-number v-model="editForm.agentMaxIterations" :min="1" :max="2147483647"
+            :precision="0" :controls="false" :value-on-clear="null" placeholder="跟随系统默认" />
+          <p class="field-hint">留空使用系统默认值{{ capabilities.defaultAgentMaxIterations ? '（' + capabilities.defaultAgentMaxIterations + ' 轮）' : '' }}。</p>
+        </el-form-item>
         <el-form-item label="工程全局 Prompt（可选，约束文案输出）">
           <el-input
             v-model="editForm.systemPrompt"
@@ -307,12 +322,18 @@
         </el-form-item>
 
         <template v-if="editTarget?.sourceType === 'GIT'">
-          <el-form-item label="目标分支">
+          <el-form-item label="父仓库分支">
             <el-input v-model="editForm.gitBranch" placeholder="留空使用默认分支" />
           </el-form-item>
           <el-form-item label="刷新时同步 Git Submodule">
             <el-switch v-model="editForm.initSubmodules" />
           </el-form-item>
+          <SubmoduleBranchesEditor
+            v-if="editForm.initSubmodules"
+            v-model="editForm.submoduleBranchRows"
+            :error="editBranchError"
+            editing
+          />
           <el-form-item v-if="editTarget.hasGitCredential" label="凭据管理">
             <el-checkbox v-model="editForm.clearGitCredential">清除已保存的 Git 凭据</el-checkbox>
           </el-form-item>
@@ -332,10 +353,10 @@
           </div>
         </template>
 
-        <p v-if="editError" class="form-error">{{ editError }}</p>
       </el-form>
 
       <template #footer>
+        <p v-if="editError" class="form-error" role="alert">{{ editError }}</p>
         <el-button @click="editVisible = false">取消</el-button>
         <el-button type="primary" :loading="saving" @click="submitEdit">保存修改</el-button>
       </template>
@@ -399,11 +420,16 @@ import {
   type ProjectStatus
 } from '@/api/projects';
 import { sakugaFx } from '@/utils/sakuga-fx';
+import SubmoduleBranchesEditor from './SubmoduleBranchesEditor.vue';
 import {
   createEmptyProjectForm,
   isProjectPollingNeeded,
+  submoduleBranchMap,
+  submoduleBranchRow,
   validateCreateProjectForm,
-  type CreateProjectFormState
+  validateSubmoduleBranches,
+  type CreateProjectFormState,
+  type SubmoduleBranchRow
 } from './projectForm';
 
 const md = new MarkdownIt({ html: false, linkify: true, breaks: true });
@@ -423,14 +449,17 @@ const createSubmitError = ref('');
 const editVisible = ref(false);
 const editTarget = ref<AdminProjectItem | null>(null);
 const editError = ref('');
+const editBranchError = ref('');
 const editForm = reactive({
   name: '',
   description: '',
   llmConfigId: '',
   systemPrompt: '',
+  agentMaxIterations: null as number | null,
   citationVisibility: 'ADMIN_ONLY' as CitationVisibility,
   gitBranch: '',
   initSubmodules: true,
+  submoduleBranchRows: [] as SubmoduleBranchRow[],
   gitUsername: '',
   gitToken: '',
   clearGitCredential: false
@@ -599,6 +628,7 @@ async function submitCreate(event?: MouseEvent): Promise<void> {
         description: createForm.description.trim() || null,
         subPath: createForm.subPath.trim(),
         llmConfigId,
+        agentMaxIterations: createForm.agentMaxIterations ?? null,
         systemPrompt,
         citationVisibility
       });
@@ -609,9 +639,11 @@ async function submitCreate(event?: MouseEvent): Promise<void> {
         gitUrl: createForm.gitUrl.trim(),
         gitBranch: createForm.gitBranch.trim() || null,
         initSubmodules: createForm.initSubmodules,
+        submoduleBranches: createForm.initSubmodules ? submoduleBranchMap(createForm.submoduleBranchRows) : {},
         gitUsername: createForm.gitUsername.trim() || null,
         gitToken: createForm.gitToken || null,
         llmConfigId,
+        agentMaxIterations: createForm.agentMaxIterations ?? null,
         systemPrompt,
         citationVisibility
       });
@@ -627,6 +659,7 @@ async function submitCreate(event?: MouseEvent): Promise<void> {
       if (systemPrompt) {
         fd.append('systemPrompt', systemPrompt);
       }
+      if (createForm.agentMaxIterations != null) fd.append('agentMaxIterations', String(createForm.agentMaxIterations));
       fd.append('citationVisibility', citationVisibility);
       fd.append('file', createForm.zipFile);
       await createZipProjectApi(fd);
@@ -650,20 +683,25 @@ function openEdit(row: AdminProjectItem): void {
   editForm.name = row.name;
   editForm.description = row.description ?? '';
   editForm.llmConfigId = row.llmConfigId ?? '';
+  editForm.agentMaxIterations = row.agentMaxIterations ?? null;
   editForm.systemPrompt = row.systemPrompt ?? '';
   editForm.citationVisibility = row.citationVisibility ?? 'ADMIN_ONLY';
   editForm.gitBranch = row.gitBranch ?? '';
   editForm.initSubmodules = row.initSubmodules;
+  editForm.submoduleBranchRows = Object.entries(row.submoduleBranches ?? {})
+    .map(([path, branch]) => submoduleBranchRow(path, branch));
   editForm.gitUsername = '';
   editForm.gitToken = '';
   editForm.clearGitCredential = false;
   editError.value = '';
+  editBranchError.value = '';
   editVisible.value = true;
 }
 
 async function submitEdit(): Promise<void> {
   if (!editTarget.value) return;
   editError.value = '';
+  editBranchError.value = '';
   if (!editForm.name.trim()) {
     editError.value = '工程名称不能为空';
     return;
@@ -672,16 +710,23 @@ async function submitEdit(): Promise<void> {
     editError.value = '工程全局 Prompt 不能超过 8000 个字符';
     return;
   }
+  const syncBranches = editTarget.value.sourceType === 'GIT' && editForm.initSubmodules;
+  if (syncBranches) {
+    editBranchError.value = validateSubmoduleBranches(editForm.submoduleBranchRows);
+    if (editBranchError.value) return;
+  }
   saving.value = true;
   try {
     await updateProjectApi(editTarget.value.id, {
       name: editForm.name.trim(),
       description: editForm.description.trim() || null,
       llmConfigId: editForm.llmConfigId || null,
+      agentMaxIterations: editForm.agentMaxIterations ?? null,
       systemPrompt: editForm.systemPrompt.trim() || null,
       citationVisibility: editForm.citationVisibility,
       gitBranch: editForm.gitBranch.trim() || null,
       initSubmodules: editForm.initSubmodules,
+      submoduleBranches: syncBranches ? submoduleBranchMap(editForm.submoduleBranchRows) : undefined,
       gitUsername: editForm.gitUsername.trim() || null,
       gitToken: editForm.gitToken || null,
       clearGitCredential: editForm.clearGitCredential
@@ -906,7 +951,9 @@ onUnmounted(() => {
 }
 
 .form-error {
-  margin: 4px 0 0;
+  margin: 0 0 8px;
+  overflow-wrap: anywhere;
+  text-align: start;
   color: var(--err-ink);
   font-size: 13px;
   font-weight: 700;

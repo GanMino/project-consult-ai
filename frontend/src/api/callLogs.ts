@@ -15,7 +15,7 @@ export interface CallLogItem {
   promptTokens: number | null;
   completionTokens: number | null;
   latencyMs: number;
-  status: 'SUCCESS' | 'FAILED';
+  status: 'SUCCESS' | 'FAILED' | 'TRUNCATED';
   error: string | null;
   createdAt: string;
 }

@@ -8,6 +8,7 @@ export interface LlmConfigItem {
   protocol: LlmProtocol;
   baseUrl: string | null;
   apiKeyMasked: string;
+  visionStatus?: 'UNKNOWN' | 'PASSED' | 'FAILED';
   modelName: string;
   temperature: number | null;
   maxTokens: number | null;
@@ -66,9 +67,9 @@ export async function toggleLlmConfigApi(id: string, enabled: boolean): Promise<
   return data;
 }
 
-export async function testLlmConfigApi(id: string): Promise<ConnectivityTestResult> {
+export async function testLlmConfigApi(id: string, vision = false): Promise<ConnectivityTestResult> {
   const { data } = await http.post<ConnectivityTestResult>(
-    `/admin/llm-configs/${id}/test`,
+    `/admin/llm-configs/${id}/${vision ? 'test-vision' : 'test'}`,
     undefined,
     { timeout: 30000 }
   );

@@ -70,6 +70,37 @@ public class LlmConnectivityService {
         }
     }
 
+    public ConnectivityTestResult testVision(UUID configId, UUID operatorId) {
+        LlmConfigEntity config = llmConfigService.requireEntity(configId);
+        String apiKey = cryptoService.decrypt(config.apiKeyEnc());
+        long start = System.nanoTime();
+        ChatResponse response;
+        VisionChallenge challenge;
+        try {
+            challenge = VisionChallenge.create();
+            ChatModel model = chatModelFactory.createChatModel(config, apiKey, TEST_TIMEOUT, 256);
+            response = model.chat(ChatRequest.builder().messages(challenge.message()).build());
+        } catch (Exception ex) {
+            String reason = sanitizeError(ex, apiKey);
+            long ms = elapsedMs(start);
+            String lower = reason.toLowerCase(java.util.Locale.ROOT);
+            if ((lower.contains("image") || lower.contains("vision")) &&
+                    (lower.contains("unsupported") || lower.contains("not support") || lower.contains("not supported"))) {
+                llmConfigService.recordVision(config, "FAILED");
+            }
+            recordLog(config, operatorId, null, null, ms, "FAILED", reason);
+            return new ConnectivityTestResult(false, ms, reason);
+        }
+        boolean passed = response != null && response.aiMessage() != null && challenge.matches(response.aiMessage().text());
+        llmConfigService.recordVision(config, passed ? "PASSED" : "FAILED");
+        String summary = passed ? "正确识别了测试图中的颜色顺序" : "返回内容与测试图不一致";
+        long ms = elapsedMs(start);
+        TokenUsage usage = response == null ? null : response.tokenUsage();
+        recordLog(config, operatorId, usage == null ? null : usage.inputTokenCount(),
+                usage == null ? null : usage.outputTokenCount(), ms, passed ? "SUCCESS" : "FAILED", passed ? null : summary);
+        return new ConnectivityTestResult(passed, ms, summary);
+    }
+
     private void recordLog(
             LlmConfigEntity config,
             UUID operatorUserId,

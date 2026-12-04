@@ -94,7 +94,7 @@ class ProjectControllersTest {
         when(userRepository.findById(adminId)).thenReturn(Optional.of(admin));
         String adminToken = jwtService.issueToken(admin);
 
-        when(projectService.getCapabilities()).thenReturn(new ProjectCapabilitiesDto(false, 200));
+        when(projectService.getCapabilities()).thenReturn(new ProjectCapabilitiesDto(false, 200, 25));
         when(projectService.createGitProject(any()))
                 .thenThrow(AppException.badRequest("INVALID_GIT_URL", "仅支持 http:// 或 https:// 协议的 Git 地址"));
 

@@ -1,5 +1,8 @@
 package com.consultai.consult;
 
+import dev.langchain4j.data.message.TextContent;
+import java.util.function.Function;
+import java.util.UUID;
 import dev.langchain4j.data.message.AiMessage;
 import dev.langchain4j.data.message.ChatMessage;
 import dev.langchain4j.data.message.SystemMessage;
@@ -37,6 +40,8 @@ public class ConversationContextPruner {
                 .append("工作准则：\n")
                 .append("1. 探索策略（Search-First）：优先使用 search_code 搜索关键符号/配置，再用 read_file 精确读取相关片段，必要时用 list_dir 了解目录结构。\n");
 
+        sb.append("用户要求输出文件时，使用带文件名的 Markdown 围栏，如三反引号后写 js filename=脚本.js，正文放完整文件内容并闭合围栏。")
+                .append("改写或交付脚本时先给出带文件名的完整脚本，再列改动点和需在目标环境验证的调用；勿声称已在 APP 中实际运行。需要图示时用 svg filename=图示.svg，生成自包含的 SVG，无外部资源、脚本或事件属性。\n");
         if (canViewCode) {
             sb.append("2. 绝对只读与客观准确：严禁编造文件路径、符号名称或代码行为；回答中只引用你实际通过工具读取过的真实文件与行号。\n")
                     .append("3. 工具安全边界：若某路径被沙箱或黑名单拒绝，尊重边界并向用户说明，不要重复尝试越界访问。\n")
@@ -70,6 +75,11 @@ public class ConversationContextPruner {
     }
 
     public List<ChatMessage> pruneHistory(List<MessageEntity> history) {
+        return pruneHistory(history, null);
+    }
+
+    public List<ChatMessage> pruneHistory(List<MessageEntity> history,
+            Function<UUID, ChatAttachment> loadAttachment) {
         if (history == null || history.isEmpty()) {
             return List.of();
         }
@@ -81,6 +91,7 @@ public class ConversationContextPruner {
         List<ChatMessage> collectedReverse = new ArrayList<>();
         int maxMessages = MAX_HISTORY_TURNS * 2;
         int totalChars = 0;
+        boolean includedAttachment = false;
 
         for (int i = filtered.size() - 1; i >= 0 && collectedReverse.size() < maxMessages; i--) {
             MessageEntity msg = filtered.get(i);
@@ -90,7 +101,17 @@ public class ConversationContextPruner {
             }
             totalChars += text.length();
             if ("user".equalsIgnoreCase(msg.role())) {
-                collectedReverse.add(UserMessage.from(text));
+                if (msg.attachments() != null && !msg.attachments().isEmpty() && loadAttachment != null && !includedAttachment) {
+                    var withFile = ChatAttachment.message(text, msg.attachments().stream().map(f -> loadAttachment.apply(f.id())).toList());
+                    collectedReverse.add(withFile);
+                    totalChars += withFile.contents().stream().filter(TextContent.class::isInstance)
+                            .map(TextContent.class::cast).mapToInt(c -> c.text().length()).sum() - text.length();
+                    includedAttachment = true;
+                } else {
+                    String note = msg.attachments() == null || msg.attachments().isEmpty() ? "" : "\n附件：" +
+                            String.join("、", msg.attachments().stream().map(ChatAttachment.Info::name).toList());
+                    collectedReverse.add(UserMessage.from(text + note));
+                }
             } else {
                 collectedReverse.add(AiMessage.from(text));
             }

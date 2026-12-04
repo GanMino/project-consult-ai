@@ -1,5 +1,8 @@
 package com.consultai.project;
 
+import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.core.type.TypeReference;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Repository;
 
@@ -7,6 +10,7 @@ import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.time.OffsetDateTime;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
 
@@ -16,10 +20,13 @@ import java.util.UUID;
 @Repository
 public class ProjectRepository {
 
+    private static final TypeReference<Map<String, String>> BRANCH_MAP = new TypeReference<>() {};
     private final JdbcClient jdbcClient;
+    private final ObjectMapper objectMapper;
 
-    public ProjectRepository(JdbcClient jdbcClient) {
+    public ProjectRepository(JdbcClient jdbcClient, ObjectMapper objectMapper) {
         this.jdbcClient = jdbcClient;
+        this.objectMapper = objectMapper;
     }
 
     public List<ProjectEntity> findAllActive() {
@@ -28,7 +35,7 @@ public class ProjectRepository {
                                root_path, git_credential_enc, status, error_message,
                                overview_status, overview_text, overview_error, llm_config_id,
                                system_prompt, citation_visibility,
-                               deleted_at, created_at, updated_at
+                               deleted_at, created_at, updated_at, agent_max_iterations, submodule_branches
                         FROM project
                         WHERE deleted_at IS NULL
                         ORDER BY created_at DESC
@@ -43,7 +50,7 @@ public class ProjectRepository {
                                root_path, git_credential_enc, status, error_message,
                                overview_status, overview_text, overview_error, llm_config_id,
                                system_prompt, citation_visibility,
-                               deleted_at, created_at, updated_at
+                               deleted_at, created_at, updated_at, agent_max_iterations, submodule_branches
                         FROM project
                         WHERE deleted_at IS NULL AND status = 'READY'
                         ORDER BY name ASC
@@ -58,7 +65,7 @@ public class ProjectRepository {
                                root_path, git_credential_enc, status, error_message,
                                overview_status, overview_text, overview_error, llm_config_id,
                                system_prompt, citation_visibility,
-                               deleted_at, created_at, updated_at
+                               deleted_at, created_at, updated_at, agent_max_iterations, submodule_branches
                         FROM project
                         WHERE id = ? AND deleted_at IS NULL
                         """)
@@ -73,7 +80,7 @@ public class ProjectRepository {
                                root_path, git_credential_enc, status, error_message,
                                overview_status, overview_text, overview_error, llm_config_id,
                                system_prompt, citation_visibility,
-                               deleted_at, created_at, updated_at
+                               deleted_at, created_at, updated_at, agent_max_iterations, submodule_branches
                         FROM project
                         WHERE id = ?
                         """)
@@ -106,8 +113,8 @@ public class ProjectRepository {
                             root_path, git_credential_enc, status, error_message,
                             overview_status, overview_text, overview_error, llm_config_id,
                             system_prompt, citation_visibility,
-                            deleted_at, created_at, updated_at
-                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                            deleted_at, created_at, updated_at, agent_max_iterations, submodule_branches
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CAST(? AS jsonb))
                         """)
                 .param(entity.id())
                 .param(entity.name())
@@ -129,6 +136,8 @@ public class ProjectRepository {
                 .param(entity.deletedAt())
                 .param(entity.createdAt())
                 .param(entity.updatedAt())
+                .param(entity.agentMaxIterations())
+                .param(encodeBranches(entity.submoduleBranches()))
                 .update();
     }
 
@@ -141,13 +150,16 @@ public class ProjectRepository {
             byte[] gitCredentialEnc,
             UUID llmConfigId,
             String systemPrompt,
-            String citationVisibility
+            String citationVisibility,
+            Integer agentMaxIterations,
+            Map<String, String> submoduleBranches
     ) {
         jdbcClient.sql("""
                         UPDATE project
                         SET name = ?, description = ?, git_branch = ?, init_submodules = ?,
                             git_credential_enc = ?, llm_config_id = ?,
-                            system_prompt = ?, citation_visibility = ?, updated_at = NOW()
+                            system_prompt = ?, citation_visibility = ?, agent_max_iterations = ?,
+                            submodule_branches = CAST(? AS jsonb), updated_at = NOW()
                         WHERE id = ? AND deleted_at IS NULL
                         """)
                 .param(name)
@@ -158,6 +170,8 @@ public class ProjectRepository {
                 .param(llmConfigId)
                 .param(systemPrompt)
                 .param(citationVisibility != null ? citationVisibility : ProjectEntity.CITATION_ADMIN_ONLY)
+                .param(agentMaxIterations)
+                .param(encodeBranches(submoduleBranches))
                 .param(id)
                 .update();
     }
@@ -258,6 +272,22 @@ public class ProjectRepository {
                 .update();
     }
 
+    private String encodeBranches(Map<String, String> branches) {
+        try {
+            return objectMapper.writeValueAsString(branches);
+        } catch (JsonProcessingException ex) {
+            throw new IllegalStateException("保存子模块分支配置失败", ex);
+        }
+    }
+
+    private Map<String, String> decodeBranches(String json) throws SQLException {
+        try {
+            return objectMapper.readValue(json, BRANCH_MAP);
+        } catch (JsonProcessingException ex) {
+            throw new SQLException("读取子模块分支配置失败", ex);
+        }
+    }
+
     private ProjectEntity mapRow(ResultSet rs, int rowNum) throws SQLException {
         String rawVisibility = rs.getString("citation_visibility");
         return new ProjectEntity(
@@ -280,7 +310,9 @@ public class ProjectRepository {
                 rawVisibility != null && !rawVisibility.isBlank() ? rawVisibility : ProjectEntity.CITATION_ADMIN_ONLY,
                 rs.getObject("deleted_at", OffsetDateTime.class),
                 rs.getObject("created_at", OffsetDateTime.class),
-                rs.getObject("updated_at", OffsetDateTime.class)
+                rs.getObject("updated_at", OffsetDateTime.class),
+                rs.getObject("agent_max_iterations", Integer.class),
+                decodeBranches(rs.getString("submodule_branches"))
         );
     }
 }

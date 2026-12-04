@@ -25,10 +25,17 @@ export interface ConversationItem {
   createdAt: string;
 }
 
+export interface AttachmentInfo { id?: string; name: string; mediaType: string }
+export interface AttachmentUpload { name: string; data: string }
+
 export interface MessageItem {
   id: string;
   conversationId: string;
   role: 'user' | 'assistant';
+  finishReason?: string | null;
+  sourceRevision?: string | null;
+  attachments?: AttachmentInfo[];
+  localFiles?: File[];
   content: string;
   toolTrace: ToolTraceItem[] | null;
   citations: FileCitation[] | null;
@@ -86,11 +93,27 @@ export async function getProjectFileApi(
   return data;
 }
 
+export interface RunSnapshot {
+  active: boolean;
+  messageId: string | null;
+  content: string;
+  toolTrace: ToolTraceItem[];
+  round: number;
+  limit: number;
+}
+
+export async function getRunApi(id: string, signal?: AbortSignal): Promise<RunSnapshot> {
+  const { data } = await http.get<RunSnapshot>(`/conversations/${id}/run`, { signal });
+  return data;
+}
+
 export interface StreamAskCallbacks {
+  onAccepted?: () => void;
   onTool: (item: ToolTraceItem) => void;
   onClearDraft?: (payload: { thought?: ToolTraceItem }) => void;
   onDelta: (text: string) => void;
-  onDone: (payload: { messageId: string; citations: FileCitation[] }) => void;
+  onProgress?: (round: number, limit: number) => void;
+  onDone: (payload: { messageId: string; citations: FileCitation[]; finishReason: string; sourceRevision: string | null }) => void;
   onError: (err: { code?: string; message: string }) => void;
   onUnauthorized?: () => void;
 }
@@ -100,8 +123,18 @@ export async function streamAskApi(
   question: string,
   signal: AbortSignal,
   callbacks: StreamAskCallbacks,
-  deepThinking = false
+  deepThinking = false,
+  attachments?: AttachmentUpload[]
 ): Promise<void> {
+  return readRunStream(`/api/conversations/${conversationId}/ask`, { question, deepThinking, attachments }, signal, callbacks);
+}
+
+export function continueAnswerApi(id: string, message: MessageItem, signal: AbortSignal, callbacks: StreamAskCallbacks) {
+  return readRunStream(`/api/conversations/${id}/messages/${message.id}/continue?offset=${message.content.length}`,
+    undefined, signal, callbacks);
+}
+
+async function readRunStream(url: string, body: unknown, signal: AbortSignal, callbacks: StreamAskCallbacks) {
   const token = getStoredToken();
   const headers: Record<string, string> = {
     'Content-Type': 'application/json',
@@ -111,10 +144,10 @@ export async function streamAskApi(
     headers.Authorization = `Bearer ${token}`;
   }
 
-  const response = await fetch(`/api/conversations/${conversationId}/ask`, {
+  const response = await fetch(url, {
     method: 'POST',
     headers,
-    body: JSON.stringify({ question, deepThinking }),
+    body: JSON.stringify(body),
     signal
   });
 
@@ -141,6 +174,7 @@ export async function streamAskApi(
     throw new Error('流式响应不可用');
   }
 
+  callbacks.onAccepted?.();
   const reader = response.body.getReader();
   const decoder = new TextDecoder('utf-8');
   const parser = new SseParser();
@@ -152,7 +186,9 @@ export async function streamAskApi(
     } catch {
       return;
     }
-    if (eventName === 'tool') {
+    if (eventName === 'progress') {
+      callbacks.onProgress?.(Number(parsed.round), Number(parsed.limit));
+    } else if (eventName === 'tool') {
       callbacks.onTool(parsed as unknown as ToolTraceItem);
     } else if (eventName === 'clear_draft') {
       callbacks.onClearDraft?.({
@@ -163,6 +199,8 @@ export async function streamAskApi(
     } else if (eventName === 'done') {
       callbacks.onDone({
         messageId: String(parsed.messageId ?? ''),
+        finishReason: String(parsed.finishReason ?? 'UNKNOWN'),
+        sourceRevision: typeof parsed.sourceRevision === 'string' ? parsed.sourceRevision : null,
         citations: (parsed.citations as FileCitation[]) ?? []
       });
     } else if (eventName === 'error') {

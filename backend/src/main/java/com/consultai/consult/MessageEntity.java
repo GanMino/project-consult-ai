@@ -14,9 +14,17 @@ public record MessageEntity(
         String content,
         List<ToolTraceItem> toolTrace,
         List<FileCitation> citations,
-        OffsetDateTime createdAt
+        String finishReason,
+        String sourceRevision,
+        OffsetDateTime createdAt,
+        List<ChatAttachment.Info> attachments
 ) {
+    public MessageEntity(UUID id, UUID conversationId, String role, String content, List<ToolTraceItem> toolTrace,
+                         List<FileCitation> citations, OffsetDateTime createdAt) {
+        this(id, conversationId, role, content, toolTrace, citations, null, null, createdAt, List.of());
+    }
+
     public MessageDto toDto() {
-        return new MessageDto(id, conversationId, role, content, toolTrace, citations, createdAt);
+        return new MessageDto(id, conversationId, role, content, toolTrace, citations, finishReason, sourceRevision, createdAt, attachments);
     }
 }

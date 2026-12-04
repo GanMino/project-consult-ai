@@ -3,6 +3,7 @@
 </template>
 
 <script setup lang="ts">
+import { checkScript } from '@/utils/scriptCheck';
 import hljs from 'highlight.js';
 import MarkdownIt from 'markdown-it';
 import { computed } from 'vue';
@@ -11,6 +12,7 @@ import { sakugaFx } from '@/utils/sakuga-fx';
 
 const props = defineProps<{
   content: string;
+  streaming?: boolean;
 }>();
 
 function escapeHtml(raw: string): string {
@@ -54,12 +56,25 @@ md.renderer.rules.fence = (tokens, idx) => {
     highlighted = escapeHtml(rawCode);
   }
 
+  const named = token.info.match(/(?:^|\s)filename=(.+)$/)?.[1]?.trim().replace(/^["']|["']$/g, '');
+  const closing = token.map && props.content.split('\n')[token.map[1] - 1]?.trim();
+  const complete = closing && closing.length >= token.markup.length && [...closing].every(c => c === token.markup[0]);
+  const filename = named?.replace(/[\/\\:*?"<>|\u0000-\u001f]/g, '_').slice(0, 160);
+  const isScript = /^(js|javascript|mjs|cjs)$/i.test(info) || /\.[cm]?js$/i.test(filename || '');
+  const report = isScript && (complete || !props.streaming) ? checkScript(rawCode, Boolean(complete), filename) : '';
+  const check = report ? `<div class="script-check">${escapeHtml(report)} · 运行环境未验证</div>` : '';
+  const picture = info === 'svg' && complete;
+  const outputName = picture ? (filename || '图示.svg').replace(/(?:\.svg)?$/i, '.png') : filename;
+  const download = complete && outputName
+    ? `<button type="button" class="md-download-btn" data-name="${escapeHtml(outputName)}">下载 ${escapeHtml(outputName)}</button>` : '';
+  const preview = picture
+    ? `<img class="md-generated-image" alt="${escapeHtml(filename || '图示')}" src="data:image/svg+xml;charset=utf-8,${encodeURIComponent(rawCode)}"/>` : '';
   const langLabel = info ? escapeHtml(info) : 'code';
   return (
     `<div class="md-code-block">` +
     `<div class="md-code-bar"><span class="md-code-lang">${langLabel}</span>` +
-    `<button type="button" class="md-copy-btn">复制</button></div>` +
-    `<pre><code class="hljs">${highlighted}</code></pre>` +
+    download + `<button type="button" class="md-copy-btn">复制</button></div>` +
+    check + preview + `<pre><code class="hljs">${highlighted}</code></pre>` +
     `</div>`
   );
 };
@@ -68,6 +83,34 @@ const renderedHtml = computed(() => md.render(props.content || ''));
 
 async function handleContainerClick(event: MouseEvent): Promise<void> {
   const target = event.target as HTMLElement | null;
+  const download = target?.closest<HTMLButtonElement>('.md-download-btn');
+  if (download) {
+    const block = download.closest('.md-code-block');
+    const image = block?.querySelector<HTMLImageElement>('.md-generated-image');
+    try {
+      let blob: Blob;
+      if (image) {
+        await image.decode();
+        const scale = Math.min(1, 2400 / Math.max(image.naturalWidth, image.naturalHeight));
+        const canvas = document.createElement('canvas');
+        canvas.width = Math.max(1, Math.round(image.naturalWidth * scale));
+        canvas.height = Math.max(1, Math.round(image.naturalHeight * scale));
+        canvas.getContext('2d')!.drawImage(image, 0, 0, canvas.width, canvas.height);
+        blob = await new Promise<Blob>((resolve, reject) => canvas.toBlob(b => b ? resolve(b) : reject(), 'image/png'));
+      } else {
+        blob = new Blob([block?.querySelector('pre code')?.textContent ?? ''], { type: 'text/plain;charset=utf-8' });
+      }
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = download.dataset.name!;
+      link.click();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+    } catch {
+      ElMessage.error('文件生成失败，请重新生成完整内容');
+    }
+    return;
+  }
   const copyBtn = target?.closest('.md-copy-btn') as HTMLElement | null;
   if (!copyBtn) {
     return;
@@ -88,6 +131,9 @@ async function handleContainerClick(event: MouseEvent): Promise<void> {
 </script>
 
 <style scoped>
+.md-body :deep(.script-check) { padding: 6px 12px; font-size: 12px; color: var(--muted); border-bottom: 1px solid var(--line); }
+.md-body :deep(.md-generated-image) { display: block; max-width: 100%; max-height: 480px; margin: 8px auto; }
+.md-body :deep(.md-download-btn) { font: inherit; cursor: pointer; color: inherit; background: var(--panel); border: 1px solid var(--line); border-radius: 6px; }
 .md-body {
   font-size: 14.5px;
   line-height: 1.75;

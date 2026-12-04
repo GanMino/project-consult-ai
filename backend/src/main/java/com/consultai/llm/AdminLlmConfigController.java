@@ -76,6 +76,11 @@ public class AdminLlmConfigController {
         return llmConfigService.toggleEnabled(id, request.enabled());
     }
 
+    @PostMapping("/{id}/test-vision")
+    public ConnectivityTestResult testVision(@PathVariable UUID id, @AuthenticationPrincipal AuthenticatedUser operator) {
+        return llmConnectivityService.testVision(id, operator.id());
+    }
+
     @PostMapping("/{id}/test")
     public ConnectivityTestResult testConnectivity(
             @PathVariable UUID id,

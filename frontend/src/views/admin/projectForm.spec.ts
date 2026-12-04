@@ -4,10 +4,46 @@ import {
   MAX_ZIP_UPLOAD_BYTES,
   createEmptyProjectForm,
   isProjectPollingNeeded,
+  submoduleBranchMap,
+  submoduleBranchRow,
+  validateSubmoduleBranches,
   validateCreateProjectForm
 } from './projectForm';
 
 describe('projectForm validation and polling helpers', () => {
+  it('keeps a separate remote branch for each nested or top-level submodule', () => {
+    const rows = [
+      submoduleBranchRow(' libs/common ', ' release/2.x '),
+      submoduleBranchRow('libs/common/vendor/sdk', 'next')
+    ];
+    expect(validateSubmoduleBranches(rows)).toBe('');
+    expect(submoduleBranchMap(rows)).toEqual({ 'libs/common': 'release/2.x', 'libs/common/vendor/sdk': 'next' });
+    expect(submoduleBranchMap([])).toEqual({});
+    expect(validateSubmoduleBranches([...rows, submoduleBranchRow('libs/common', 'other')])).toContain('重复');
+  });
+
+  it('validates each configured row only when Git submodule sync is enabled', () => {
+    const form = createEmptyProjectForm();
+    form.name = 'Example';
+    form.gitUrl = 'https://git.example.com/example.git';
+    for (const invalid of ['', '/libs/sdk', 'libs/../sdk', 'libs//sdk', 'C:/sdk', 'libs/\u007Fsdk']) {
+      form.submoduleBranchRows = [submoduleBranchRow(invalid, 'next')];
+      expect(validateCreateProjectForm(form, true).submoduleBranches).toBeTruthy();
+    }
+    form.submoduleBranchRows = [submoduleBranchRow('libs/sdk', '')];
+    expect(validateCreateProjectForm(form, true).submoduleBranches).toBeTruthy();
+    form.initSubmodules = false;
+    expect(validateCreateProjectForm(form, true)).toEqual({});
+  });
+
+  it('rejects invalid remote short branch names before submitting', () => {
+    for (const branch of ['HEAD', 'refs/heads/dev', '-dev', 'two words', 'old..new', 'dev@{1}', 'v1.',
+      'refs:dev', 'bug?fix', 'bug*fix', 'bug[fix', 'bug\\fix', 'dev~1', 'dev^', '.topic', 'api//next', 'api/v1.lock']) {
+      expect(validateSubmoduleBranches([submoduleBranchRow('libs/common', branch)]), branch).toContain('分支名无效');
+    }
+    expect(validateSubmoduleBranches([submoduleBranchRow('libs/common', 'feature/发布-2.0')])).toBe('');
+  });
+
   it('defaults initSubmodules to true, citationVisibility to ADMIN_ONLY, and rejects non-http git urls', () => {
     const form = createEmptyProjectForm();
     expect(form.initSubmodules).toBe(true);

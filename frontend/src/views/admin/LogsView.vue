@@ -47,6 +47,7 @@
 
         <el-select v-model="filter.status" clearable placeholder="全部状态">
           <el-option label="成功 (SUCCESS)" value="SUCCESS" />
+          <el-option label="达到输出上限 (TRUNCATED)" value="TRUNCATED" />
           <el-option label="失败 (FAILED)" value="FAILED" />
         </el-select>
 
@@ -125,7 +126,7 @@
         <el-table-column label="状态" width="95">
           <template #default="{ row }">
             <span :class="['sk-badge', row.status === 'SUCCESS' ? 'is-ok' : 'is-danger']">
-              {{ row.status === 'SUCCESS' ? '成功' : '失败' }}
+              {{ row.status === 'TRUNCATED' ? '达到输出上限' : row.status === 'SUCCESS' ? '成功' : '失败' }}
             </span>
           </template>
         </el-table-column>

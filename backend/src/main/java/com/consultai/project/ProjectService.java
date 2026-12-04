@@ -6,6 +6,7 @@ import com.consultai.crypto.SecretCryptoService;
 import com.consultai.llm.LlmConfigService;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import org.eclipse.jgit.lib.Repository;
 import org.springframework.stereotype.Service;
 import org.springframework.web.multipart.MultipartFile;
 
@@ -14,7 +15,9 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 
 /**
@@ -56,7 +59,7 @@ public class ProjectService {
     }
 
     public ProjectCapabilitiesDto getCapabilities() {
-        return new ProjectCapabilitiesDto(isHostDirEnabled(), 200);
+        return new ProjectCapabilitiesDto(isHostDirEnabled(), 200, Math.max(1, properties.getAgentMaxIterations()));
     }
 
     public List<AdminProjectDto> listAdminProjects() {
@@ -111,7 +114,9 @@ public class ProjectService {
                 citationVisibility,
                 null,
                 now,
-                now
+                now,
+                req.agentMaxIterations(),
+                Map.of()
         );
         projectRepository.insert(entity);
         asyncWorker.runOverviewAsync(id, resolvedDir, null);
@@ -126,6 +131,7 @@ public class ProjectService {
         String systemPrompt = normalizeSystemPrompt(req.systemPrompt());
         String citationVisibility = normalizeCitationVisibility(req.citationVisibility(), ProjectEntity.CITATION_ADMIN_ONLY);
 
+        Map<String, String> branches = normalizeSubmoduleBranches(req.submoduleBranches());
         boolean initSubmodules = req.initSubmodules() == null || req.initSubmodules();
         GitCredential credential = buildCredential(req.gitUsername(), req.gitToken());
         byte[] credEnc = encryptCredential(credential);
@@ -155,7 +161,9 @@ public class ProjectService {
                 citationVisibility,
                 null,
                 now,
-                now
+                now,
+                req.agentMaxIterations(),
+                branches
         );
         projectRepository.insert(entity);
         asyncWorker.runGitCloneAsync(
@@ -165,7 +173,8 @@ public class ProjectService {
                 initSubmodules,
                 credential,
                 projectDir,
-                repoDir
+                repoDir,
+                branches
         );
         return entity.toAdminDto();
     }
@@ -176,6 +185,7 @@ public class ProjectService {
             UUID llmConfigId,
             String systemPrompt,
             String citationVisibility,
+            Integer agentMaxIterations,
             MultipartFile file
     ) {
         String trimmedName = normalizeName(name);
@@ -183,6 +193,9 @@ public class ProjectService {
         validateOptionalModelBinding(llmConfigId);
         String normalizedPrompt = normalizeSystemPrompt(systemPrompt);
         String normalizedVisibility = normalizeCitationVisibility(citationVisibility, ProjectEntity.CITATION_ADMIN_ONLY);
+        if (agentMaxIterations != null && agentMaxIterations < 1) {
+            throw AppException.badRequest("INVALID_ITERATION_LIMIT", "检索轮数必须为正整数");
+        }
         String originalFilename = validateZipMultipart(file);
 
         UUID id = UUID.randomUUID();
@@ -211,7 +224,9 @@ public class ProjectService {
                 normalizedVisibility,
                 null,
                 now,
-                now
+                now,
+                agentMaxIterations,
+                Map.of()
         );
         projectRepository.insert(entity);
         asyncWorker.runOverviewAsync(id, targetDir, null);
@@ -226,6 +241,11 @@ public class ProjectService {
         String nextPrompt = normalizeSystemPrompt(req.systemPrompt());
         String nextVisibility = normalizeCitationVisibility(req.citationVisibility(), existing.citationVisibility());
 
+        Map<String, String> nextSubmoduleBranches = req.submoduleBranches() == null
+                ? existing.submoduleBranches() : normalizeSubmoduleBranches(req.submoduleBranches());
+        if (!"GIT".equals(existing.sourceType()) && !nextSubmoduleBranches.isEmpty()) {
+            throw AppException.badRequest("INVALID_SUBMODULE_BRANCH", "只有 Git 工程可以配置子模块分支");
+        }
         String nextBranch = existing.gitBranch();
         boolean nextInitSubmodules = existing.initSubmodules();
         byte[] nextCredEnc = existing.gitCredentialEnc();
@@ -254,7 +274,9 @@ public class ProjectService {
                 nextCredEnc,
                 req.llmConfigId(),
                 nextPrompt,
-                nextVisibility
+                nextVisibility,
+                req.agentMaxIterations(),
+                nextSubmoduleBranches
         );
         return requireActiveProject(id).toAdminDto();
     }
@@ -289,7 +311,8 @@ public class ProjectService {
                         existing.initSubmodules(),
                         credential,
                         projectDir,
-                        repoDir
+                        repoDir,
+                        existing.submoduleBranches()
                 );
                 yield requireActiveProject(id).toAdminDto();
             }
@@ -389,6 +412,33 @@ public class ProjectService {
             return null;
         }
         return raw.trim();
+    }
+
+    private Map<String, String> normalizeSubmoduleBranches(Map<String, String> requested) {
+        if (requested == null || requested.isEmpty()) {
+            return Map.of();
+        }
+        Map<String, String> branches = new HashMap<>();
+        for (var entry : requested.entrySet()) {
+            String path = entry.getKey() == null ? "" : entry.getKey().strip();
+            String branch = entry.getValue() == null ? "" : entry.getValue().strip();
+            if (path.contains("\\") || path.matches("^[A-Za-z]:.*") || path.chars().anyMatch(Character::isISOControl)) {
+                throw AppException.badRequest("INVALID_SUBMODULE_BRANCH", "请填写相对工程根目录的子模块路径");
+            }
+            for (String segment : path.split("/", -1)) {
+                if (segment.isEmpty() || segment.equals(".") || segment.equals("..") || segment.equalsIgnoreCase(".git")) {
+                    throw AppException.badRequest("INVALID_SUBMODULE_BRANCH", "子模块路径包含无效的目录名：" + path);
+                }
+            }
+            if (branch.isEmpty() || branch.startsWith("-") || branch.startsWith("refs/") || branch.equals("HEAD")
+                    || !Repository.isValidRefName("refs/heads/" + branch)) {
+                throw AppException.badRequest("INVALID_SUBMODULE_BRANCH", "子模块 " + path + " 的分支名无效，请填写分支短名");
+            }
+            if (branches.putIfAbsent(path, branch) != null) {
+                throw AppException.badRequest("INVALID_SUBMODULE_BRANCH", "子模块路径重复：" + path);
+            }
+        }
+        return Map.copyOf(branches);
     }
 
     private String normalizeSystemPrompt(String raw) {

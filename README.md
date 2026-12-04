@@ -6,7 +6,7 @@
 
 - **多模型配置与连通性测试**：支持 OpenAI Compatible、Anthropic Messages、Google Gemini 三类协议，API Key 使用 AES-256-GCM 加密存储并严格脱敏展示。
 - **多种工程接入方式**：
-  - **Git 仓库**：支持 `http(s)://` 仓库与同源凭证隔离，自动校验 `.gitmodules` 路径/协议安全性并进行 Submodule 浅克隆递归同步。
+  - **Git 仓库**：支持 `http(s)://` 仓库与同源凭证隔离，自动校验 `.gitmodules` 路径/协议安全性并进行 Submodule 浅克隆递归同步。新建或编辑 Git 工程时，可在「子模块分支」按相对工程根目录的路径指定远端分支，例如主仓库使用 `master`，子模块 `libs/common` 使用 `release/2.x`。编辑后点击「刷新」同步。移除分支配置后再刷新，该模块恢复到父仓库锁定的提交。
   - **Zip 压缩包**：两遍扫描防御 Zip-Slip、符号链接穿越与解压炸弹（默认上限 200MB）。
   - **宿主机只读目录（可选）**：通过 `HOST_PROJECTS_ROOT` 显式挂载只读目录，不修改宿主机源码。
 - **工程级全局 Prompt & 代码位置权限**：

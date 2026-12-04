@@ -1,5 +1,6 @@
 package com.consultai.consult;
 
+import java.util.Map;
 import com.consultai.auth.AuthenticatedUser;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -22,6 +23,11 @@ public class ProjectFileController {
 
     public ProjectFileController(ConsultService consultService) {
         this.consultService = consultService;
+    }
+
+    @GetMapping("/{id}/vision")
+    public Map<String, String> vision(@PathVariable UUID id) {
+        return Map.of("status", consultService.projectVision(id));
     }
 
     @GetMapping("/{id}/file")

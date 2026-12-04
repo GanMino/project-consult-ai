@@ -21,6 +21,7 @@ import java.nio.file.Path;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
 import java.util.Base64;
+import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
 import java.util.zip.ZipEntry;
@@ -82,7 +83,7 @@ class ProjectServiceAndRecoveryTest {
     void dirIngestionRespectsHostDirCapabilityAndPreservesHostFilesOnSoftDelete() throws Exception {
         assertThat(projectService.getCapabilities().hostDirEnabled()).isFalse();
         assertThatThrownBy(() -> projectService.createDirProject(
-                new CreateDirProjectRequest("demo", null, "repo-a", null, null, null)
+                new CreateDirProjectRequest("demo", null, "repo-a", null, null, null, null)
         )).isInstanceOf(AppException.class)
                 .extracting("code")
                 .isEqualTo("HOST_DIR_DISABLED");
@@ -93,7 +94,7 @@ class ProjectServiceAndRecoveryTest {
         properties.setHostProjectsRoot(hostRoot.toString());
 
         AdminProjectDto created = projectService.createDirProject(
-                new CreateDirProjectRequest("demo-dir", "local demo", "repo-a", null, "使用业务术语回答", null)
+                new CreateDirProjectRequest("demo-dir", "local demo", "repo-a", null, "使用业务术语回答", null, null)
         );
         assertThat(created.status()).isEqualTo("READY");
         assertThat(created.overviewStatus()).isEqualTo("ANALYZING");
@@ -105,7 +106,7 @@ class ProjectServiceAndRecoveryTest {
                 created.id(), "demo-dir", null, "DIR", "repo-a", null, true,
                 repoA.toRealPath().toString(), null, "READY", null, "READY", "ok", null,
                 null, "使用业务术语回答", ProjectEntity.CITATION_ADMIN_ONLY,
-                null, OffsetDateTime.now(ZoneOffset.UTC), OffsetDateTime.now(ZoneOffset.UTC)
+                null, OffsetDateTime.now(ZoneOffset.UTC), OffsetDateTime.now(ZoneOffset.UTC), null, Map.of()
         );
         when(projectRepository.findActiveById(created.id())).thenReturn(Optional.of(stored));
 
@@ -124,7 +125,7 @@ class ProjectServiceAndRecoveryTest {
                 projectId, "zip-proj", null, "ZIP", "v1.zip", null, true,
                 oldDir.toString(), null, "READY", null, "READY", "ok", null,
                 null, null, ProjectEntity.CITATION_ADMIN_ONLY,
-                null, OffsetDateTime.now(ZoneOffset.UTC), OffsetDateTime.now(ZoneOffset.UTC)
+                null, OffsetDateTime.now(ZoneOffset.UTC), OffsetDateTime.now(ZoneOffset.UTC), null, Map.of()
         );
         when(projectRepository.findActiveById(projectId)).thenReturn(Optional.of(existing));
 
@@ -166,13 +167,13 @@ class ProjectServiceAndRecoveryTest {
 
         String tooLongPrompt = "x".repeat(8001);
         assertThatThrownBy(() -> projectService.createDirProject(
-                new CreateDirProjectRequest("p1", null, "repo-b", null, tooLongPrompt, "ADMIN_ONLY")
+                new CreateDirProjectRequest("p1", null, "repo-b", null, tooLongPrompt, "ADMIN_ONLY", null)
         )).isInstanceOf(AppException.class)
                 .extracting("code")
                 .isEqualTo("INVALID_SYSTEM_PROMPT");
 
         assertThatThrownBy(() -> projectService.createDirProject(
-                new CreateDirProjectRequest("p2", null, "repo-b", null, null, "PUBLIC")
+                new CreateDirProjectRequest("p2", null, "repo-b", null, null, "PUBLIC", null)
         )).isInstanceOf(AppException.class)
                 .extracting("code")
                 .isEqualTo("INVALID_CITATION_VISIBILITY");
@@ -182,17 +183,17 @@ class ProjectServiceAndRecoveryTest {
                 pid, "p3", null, "ZIP", "p3.zip", null, true,
                 "/tmp/p3", null, "READY", null, "READY", "ok", null,
                 null, "old", ProjectEntity.CITATION_ADMIN_ONLY,
-                null, OffsetDateTime.now(ZoneOffset.UTC), OffsetDateTime.now(ZoneOffset.UTC)
+                null, OffsetDateTime.now(ZoneOffset.UTC), OffsetDateTime.now(ZoneOffset.UTC), null, Map.of()
         );
         when(projectRepository.findActiveById(pid)).thenReturn(Optional.of(existing));
 
         projectService.updateProject(pid, new UpdateProjectRequest(
-                "p3", "desc", null, null, null, null, null, null, "  新全局约束  ", "all"
+                "p3", "desc", null, null, null, null, null, null, "  新全局约束  ", "all", 50, null
         ));
 
         verify(projectRepository).updateMetadata(
                 eq(pid), eq("p3"), eq("desc"), eq(null), eq(true), eq(null), eq(null),
-                eq("新全局约束"), eq("ALL")
+                eq("新全局约束"), eq("ALL"), eq(50), eq(Map.of())
         );
     }
 

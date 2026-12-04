@@ -3,17 +3,58 @@ import type { CitationVisibility, ProjectSourceType } from '@/api/projects';
 export const MAX_ZIP_UPLOAD_BYTES = 200 * 1024 * 1024;
 export const MAX_SYSTEM_PROMPT_CHARS = 8000;
 
+export interface SubmoduleBranchRow {
+  key: symbol;
+  path: string;
+  branch: string;
+}
+
+export function submoduleBranchRow(path = '', branch = ''): SubmoduleBranchRow {
+  return { key: Symbol(), path, branch };
+}
+
+export function submoduleBranchMap(rows: SubmoduleBranchRow[]): Record<string, string> {
+  return Object.fromEntries(rows.map(row => [row.path.trim(), row.branch.trim()]));
+}
+
+function isValidBranchShortName(branch: string): boolean {
+  if (branch === 'HEAD' || branch.startsWith('refs/') || branch.startsWith('-')) return false;
+  if (branch.includes('..') || branch.includes('@{') || branch.endsWith('.')) return false;
+  if (/[\x00-\x20\x7f~^:?*\[\\]/.test(branch)) return false;
+  return branch.split('/').every(part => part && !part.startsWith('.') && !part.endsWith('.lock'));
+}
+
+export function validateSubmoduleBranches(rows: SubmoduleBranchRow[]): string {
+  const paths = new Set<string>();
+  for (const [i, row] of rows.entries()) {
+    const path = row.path.trim();
+    const branch = row.branch.trim();
+    const label = `第 ${i + 1} 行`;
+    if (!path || !branch) return `${label}请填写子模块路径和分支，或移除该行`;
+    if (/^[a-z]:/i.test(path) || /[\\\x00-\x1f\x7f-\x9f]/.test(path) ||
+        path.split('/').some(part => !part || part === '.' || part === '..' || part.toLowerCase() === '.git')) {
+      return `${label}请使用相对工程根目录的子模块路径，例如 libs/common`;
+    }
+    if (paths.has(path)) return `${label}的子模块路径重复：${path}`;
+    if (!isValidBranchShortName(branch)) return `${label}的远端分支名无效，请填写分支短名，例如 release/2.x`;
+    paths.add(path);
+  }
+  return '';
+}
+
 export interface CreateProjectFormState {
   sourceType: ProjectSourceType;
   name: string;
   description: string;
   llmConfigId: string;
   systemPrompt: string;
+  agentMaxIterations: number | null;
   citationVisibility: CitationVisibility;
   subPath: string;
   gitUrl: string;
   gitBranch: string;
   initSubmodules: boolean;
+  submoduleBranchRows: SubmoduleBranchRow[];
   gitUsername: string;
   gitToken: string;
   zipFile: File | null;
@@ -26,11 +67,13 @@ export function createEmptyProjectForm(): CreateProjectFormState {
     description: '',
     llmConfigId: '',
     systemPrompt: '',
+    agentMaxIterations: null,
     citationVisibility: 'ADMIN_ONLY',
     subPath: '',
     gitUrl: '',
     gitBranch: '',
     initSubmodules: true,
+    submoduleBranchRows: [],
     gitUsername: '',
     gitToken: '',
     zipFile: null
@@ -72,6 +115,10 @@ export function validateCreateProjectForm(
       errors.gitUrl = 'Git 地址不能为空';
     } else if (!lower.startsWith('http://') && !lower.startsWith('https://')) {
       errors.gitUrl = '仅支持 http:// 或 https:// 协议的 Git 地址';
+    }
+    if (form.initSubmodules) {
+      const message = validateSubmoduleBranches(form.submoduleBranchRows);
+      if (message) errors.submoduleBranches = message;
     }
   } else if (form.sourceType === 'ZIP') {
     if (!form.zipFile) {

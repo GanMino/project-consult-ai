@@ -59,7 +59,10 @@
           </template>
         </el-table-column>
 
-        <el-table-column label="操作" width="330" fixed="right">
+        <el-table-column label="识图能力" width="110">
+          <template #default="{ row }">{{ row.visionStatus === 'PASSED' ? '已验证' : row.visionStatus === 'FAILED' ? '未通过' : '未验证' }}</template>
+        </el-table-column>
+        <el-table-column label="操作" width="415" fixed="right">
           <template #default="{ row }">
             <div class="action-row">
               <el-button
@@ -67,8 +70,9 @@
                 :loading="testingId === row.id"
                 @click="handleTest(row, $event)"
               >
-                测试
+                测连通
               </el-button>
+              <el-button size="small" :disabled="testingId !== null" @click="handleTest(row, $event, true)">测识图</el-button>
               <el-button size="small" @click="openEdit(row)">编辑</el-button>
               <el-button
                 v-if="!row.isDefault"
@@ -326,18 +330,19 @@ async function submitForm(event?: MouseEvent): Promise<void> {
   }
 }
 
-async function handleTest(item: LlmConfigItem, event?: MouseEvent): Promise<void> {
+async function handleTest(item: LlmConfigItem, event?: MouseEvent, vision = false): Promise<void> {
   testingId.value = item.id;
   const triggerEl = event?.currentTarget instanceof HTMLElement ? event.currentTarget : null;
   try {
-    const result = await testLlmConfigApi(item.id);
+    const result = await testLlmConfigApi(item.id, vision);
+    if (vision) await loadConfigs();
     if (result.success) {
       if (triggerEl) {
         sakugaFx.burstAt(triggerEl);
       }
-      ElMessage.success(`${item.name} 连通成功（${result.latencyMs} ms）`);
+      ElMessage.success(`${item.name} ${vision ? '识图测试通过' : '连通成功'}（${result.latencyMs} ms）`);
     } else {
-      ElMessage.error(`${item.name} 连通失败：${result.message}`);
+      ElMessage.error(`${item.name} ${vision ? '识图测试失败' : '连通失败'}：${result.message}`);
     }
   } catch (err) {
     ElMessage.error(extractErrorMessage(err, '连通性测试请求失败'));

@@ -1,5 +1,7 @@
 package com.consultai.consult;
 
+import com.consultai.common.AppException;
+import org.springframework.transaction.annotation.Transactional;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.springframework.jdbc.core.simple.JdbcClient;
@@ -30,7 +32,9 @@ public class MessageRepository {
 
     public List<MessageEntity> findByConversationId(UUID conversationId) {
         return jdbcClient.sql("""
-                        SELECT id, conversation_id, role, content, tool_trace, citations, created_at
+                        SELECT id, conversation_id, role, content, tool_trace, citations, finish_reason, source_revision, created_at,
+                               (SELECT jsonb_agg(jsonb_build_object('id', a.id, 'name', a.name, 'mediaType', a.media_type)
+                                       ORDER BY a.ordinal) FROM message_attachment a WHERE a.message_id = message.id) AS attachments
                         FROM message
                         WHERE conversation_id = ?
                         ORDER BY created_at ASC
@@ -63,6 +67,48 @@ public class MessageRepository {
                 .update();
     }
 
+    public void saveAnswer(UUID id, UUID conversationId, ConsultAgentEngine.AgentRunResult result,
+            String finishReason, String sourceRevision, boolean continuation) {
+        if (continuation) {
+            jdbcClient.sql("UPDATE message SET content = ?, finish_reason = ? WHERE id = ? AND conversation_id = ?")
+                    .param(result.answerText()).param(finishReason).param(id).param(conversationId).update();
+        } else {
+            jdbcClient.sql("""
+                    INSERT INTO message(id, conversation_id, role, content, tool_trace, citations, finish_reason, source_revision)
+                    VALUES (?, ?, 'assistant', ?, CAST(? AS jsonb), CAST(? AS jsonb), ?, ?)
+                    """).param(id).param(conversationId).param(result.answerText()).param(toJson(result.toolTrace()))
+                    .param(toJson(result.citations())).param(finishReason).param(sourceRevision).update();
+        }
+    }
+
+    @Transactional
+    public void insertWithAttachments(UUID id, UUID conversationId, String question, List<ChatAttachment> files) {
+        insert(id, conversationId, "user", question, null, null, OffsetDateTime.now());
+        for (int i = 0; i < files.size(); i++) {
+            ChatAttachment file = files.get(i);
+            jdbcClient.sql("""
+                    INSERT INTO message_attachment(id, message_id, ordinal, name, media_type, data)
+                    VALUES (?, ?, ?, ?, ?, ?)
+                    """).param(i == 0 ? id : UUID.randomUUID()).param(id).param(i)
+                    .param(file.name()).param(file.info().mediaType()).param(file.data()).update();
+        }
+    }
+
+    public ChatAttachment attachment(UUID conversationId, UUID attachmentId) {
+        return attachment(conversationId, null, attachmentId);
+    }
+
+    public ChatAttachment attachment(UUID conversationId, UUID messageId, UUID attachmentId) {
+        String sql = """
+                SELECT a.name, a.data FROM message_attachment a JOIN message m ON m.id=a.message_id
+                WHERE m.conversation_id=? AND a.id=?
+                """ + (messageId == null ? "" : " AND m.id=?");
+        var query = jdbcClient.sql(sql).param(conversationId).param(attachmentId);
+        if (messageId != null) query = query.param(messageId);
+        return query.query((rs, row) -> new ChatAttachment(rs.getString(1), rs.getBytes(2))).optional()
+                .orElseThrow(() -> AppException.notFound("ATTACHMENT_NOT_FOUND", "附件不存在"));
+    }
+
     private String toJson(Object value) {
         if (value == null) {
             return null;
@@ -93,7 +139,10 @@ public class MessageRepository {
                 rs.getString("content"),
                 fromJson(rs.getString("tool_trace"), TOOL_TRACE_TYPE),
                 fromJson(rs.getString("citations"), CITATIONS_TYPE),
-                rs.getObject("created_at", OffsetDateTime.class)
+                rs.getString("finish_reason"),
+                rs.getString("source_revision"),
+                rs.getObject("created_at", OffsetDateTime.class),
+                fromJson(rs.getString("attachments"), new TypeReference<List<ChatAttachment.Info>>() {})
         );
     }
 }

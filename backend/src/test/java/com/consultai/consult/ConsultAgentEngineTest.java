@@ -59,7 +59,41 @@ class ConsultAgentEngineTest {
                 UUID.randomUUID(), "TestOpenAI", "openai", "https://mock.local/v1",
                 new byte[]{1, 2, 3}, "gpt-4o", 0.2, 1024, true, true, OffsetDateTime.now(ZoneOffset.UTC)
         );
-        askCtx = new ConsultAgentEngine.AskContext(UUID.randomUUID(), UUID.randomUUID(), UUID.randomUUID(), cfg, "sk-test", false);
+        askCtx = new ConsultAgentEngine.AskContext(UUID.randomUUID(), UUID.randomUUID(), UUID.randomUUID(), cfg, "sk-test", false, null, null, null);
+    }
+
+    @Test
+    void lengthLimitedAnswerContinuesWithoutDuplicatingPrefixOrStartingAnotherToolLoop() {
+        var engine = new ConsultAgentEngine(toolExecutor, pruner, callLogRepository, new ObjectMapper(), new AppProperties());
+        List<ChatRequest> requests = new ArrayList<>();
+        StreamingChatModel model = new StreamingChatModel() {
+            @Override
+            public void chat(ChatRequest request, StreamingChatResponseHandler handler) {
+                boolean first = requests.isEmpty();
+                requests.add(request);
+                handler.onCompleteResponse(ChatResponse.builder().aiMessage(AiMessage.from(first ? "var x =" : " 1;"))
+                        .finishReason(first ? dev.langchain4j.model.output.FinishReason.LENGTH : dev.langchain4j.model.output.FinishReason.STOP)
+                        .build());
+            }
+        };
+        var visible = new StringBuilder();
+        var rounds = new ArrayList<Integer>();
+        var listener = new ConsultAgentEngine.AgentEventListener() {
+            @Override public void onProgress(int round, int limit) { rounds.add(round); }
+            @Override public void onToolEvent(ToolTraceItem unused) {}
+            @Override public void onDelta(String delta) { visible.append(delta); }
+        };
+        var first = engine.run(model, projectRoot, "demo", null, List.of(), "写代码", askCtx, new AtomicBoolean(), listener);
+        assertThat(first.finishReason()).isEqualTo("LENGTH");
+        var original = new MessageEntity(UUID.randomUUID(), askCtx.conversationId(), "assistant", first.answerText(),
+                first.toolTrace(), first.citations(), first.finishReason(), null, OffsetDateTime.now(), List.of());
+        var next = engine.continueAnswer(model, "demo", null, true, List.of(original), original, askCtx, new AtomicBoolean(), listener);
+        assertThat(next.finishReason()).isEqualTo("STOP");
+        assertThat(next.answerText()).isEqualTo("var x = 1;");
+        assertThat(visible.toString()).isEqualTo(next.answerText());
+        assertThat(requests.getLast().toolSpecifications()).isNullOrEmpty();
+        assertThat(requests.getLast().messages().toString()).contains("var x =");
+        assertThat(rounds).containsExactly(1);
     }
 
     @Test
@@ -67,7 +101,7 @@ class ConsultAgentEngineTest {
         ConsultAgentEngine engine = new ConsultAgentEngine(toolExecutor, pruner, callLogRepository,
                 new ObjectMapper(), new AppProperties());
         var context = new ConsultAgentEngine.AskContext(askCtx.userId(), askCtx.projectId(),
-                askCtx.conversationId(), askCtx.config(), askCtx.plainApiKey(), true);
+                askCtx.conversationId(), askCtx.config(), askCtx.plainApiKey(), true, null, null, null);
         List<ChatRequest> requests = new ArrayList<>();
         StreamingChatModel model = new StreamingChatModel() {
             @Override
@@ -158,8 +192,10 @@ class ConsultAgentEngineTest {
         });
     }
 
-    @Test
-    void forcesToolFreeFinalResponseWhenIterationCapReached() {
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.NullSource
+    @org.junit.jupiter.params.provider.ValueSource(ints = {3})
+    void forcesToolFreeFinalResponseWhenIterationCapReached(Integer projectLimit) {
         AppProperties props = new AppProperties();
         props.setAgentMaxIterations(2);
         ConsultAgentEngine engine = new ConsultAgentEngine(toolExecutor, pruner, callLogRepository, new ObjectMapper(), props);
@@ -190,7 +226,8 @@ class ConsultAgentEngineTest {
 
         ConsultAgentEngine.AgentRunResult result = engine.run(
                 endlessToolModel, projectRoot, "demo", null, List.of(), "总结架构",
-                askCtx, new AtomicBoolean(false),
+                new ConsultAgentEngine.AskContext(askCtx.userId(), askCtx.projectId(), askCtx.conversationId(),
+                        askCtx.config(), askCtx.plainApiKey(), false, null, null, projectLimit), new AtomicBoolean(false),
                 new ConsultAgentEngine.AgentEventListener() {
                     @Override
                     public void onToolEvent(ToolTraceItem item) {}
@@ -200,7 +237,7 @@ class ConsultAgentEngineTest {
                 }
         );
 
-        assertThat(toolSpecCountsPerTurn).containsExactly(3, 3, 0);
+        assertThat(toolSpecCountsPerTurn).containsExactlyElementsOf(projectLimit == null ? List.of(3, 3, 0) : List.of(3, 3, 3, 0));
         assertThat(result.answerText()).contains("已达轮次上限");
     }
 

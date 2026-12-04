@@ -41,6 +41,7 @@ import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
 import java.util.Base64;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
@@ -122,7 +123,7 @@ class ConsultStreamAndControllersTest {
                 .andExpect(jsonPath("$.code").value("CODE_LOCATION_FORBIDDEN"));
 
         UUID busyConv = UUID.randomUUID();
-        when(consultService.askStream(any(AuthenticatedUser.class), eq(busyConv), any(), eq(false), any()))
+        when(consultService.askStream(any(AuthenticatedUser.class), eq(busyConv), any(), eq(false), any(), any()))
                 .thenThrow(AppException.conflict("CONVERSATION_BUSY", "当前会话正在生成回答"));
 
         mockMvc.perform(post("/api/conversations/" + busyConv + "/ask")
@@ -166,7 +167,7 @@ class ConsultStreamAndControllersTest {
                     projectId, "Demo", null, "ZIP", "demo.zip", null, true,
                     repoRoot.toString(), null, "READY", null, "READY", "ok", null,
                     null, "使用业务口吻作答", ProjectEntity.CITATION_ADMIN_ONLY,
-                    null, OffsetDateTime.now(ZoneOffset.UTC), OffsetDateTime.now(ZoneOffset.UTC)
+                    null, OffsetDateTime.now(ZoneOffset.UTC), OffsetDateTime.now(ZoneOffset.UTC), null, Map.of()
             );
             LlmConfigEntity cfg = new LlmConfigEntity(
                     UUID.randomUUID(), "Default", "openai", "https://mock.local/v1",
@@ -212,22 +213,31 @@ class ConsultStreamAndControllersTest {
             when(modelFactory.createStreamingChatModel(eq(cfg), eq("sk-12345678"), any())).thenReturn(dummyModel);
             when(agentEngine.run(any(), any(), any(), any(), any(), eq(false), any(), any(), any(), any(), any()))
                     .thenAnswer(inv -> {
+                        var events = inv.<ConsultAgentEngine.AgentEventListener>getArgument(10);
+                        events.onProgress(2, 25);
+                        events.onToolEvent(new ToolTraceItem(1, "read_file", "private-path", "running", null));
+                        events.onDelta("已读取");
                         startedLatch.countDown();
                         releaseLatch.await(5, TimeUnit.SECONDS);
                         return new ConsultAgentEngine.AgentRunResult("", List.of(), List.of(), true);
                     });
 
-            service.askStream(regularUser, convId, "首条提问自动生成标题验证", false, null);
+            service.askStream(regularUser, convId, "首条提问自动生成标题验证", false, null, null);
             assertThat(startedLatch.await(3, TimeUnit.SECONDS)).isTrue();
             assertThat(service.isStreamLocked(convId)).isTrue();
 
-            assertThatThrownBy(() -> service.askStream(regularUser, convId, "并发提问", false, null))
+            assertThatThrownBy(() -> service.askStream(regularUser, convId, "并发提问", false, null, null))
                     .isInstanceOf(AppException.class)
                     .extracting("code")
                     .isEqualTo("CONVERSATION_BUSY");
 
             assertThat(service.cancelStream(userId, convId)).isTrue();
-            assertThat(service.isStreamLocked(convId)).isFalse();
+            assertThat(service.isStreamLocked(convId)).isTrue(); // lock is held until the stopped worker persists its answer
+            var snapshot = service.currentRun(regularUser, convId);
+            assertThat(snapshot.active()).isTrue();
+            assertThat(snapshot.round()).isEqualTo(2);
+            assertThat(snapshot.content()).isEqualTo("已读取");
+            assertThat(snapshot.toolTrace().getFirst().argsSummary()).doesNotContain("private-path");
             // Second cancel is safe/idempotent
             assertThat(service.cancelStream(userId, convId)).isFalse();
             releaseLatch.countDown();

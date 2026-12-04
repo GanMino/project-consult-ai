@@ -54,7 +54,10 @@ public class ConsultAgentEngine {
             UUID conversationId,
             LlmConfigEntity config,
             String plainApiKey,
-            boolean deepThinking
+            boolean deepThinking,
+            UserMessage input,
+            java.util.function.Function<UUID, ChatAttachment> historyAttachment,
+            Integer agentMaxIterations
     ) {
     }
 
@@ -62,8 +65,12 @@ public class ConsultAgentEngine {
             String answerText,
             List<ToolTraceItem> toolTrace,
             List<FileCitation> citations,
-            boolean cancelled
+            boolean cancelled,
+            String finishReason
     ) {
+        public AgentRunResult(String answerText, List<ToolTraceItem> tools, List<FileCitation> citations, boolean cancelled) {
+            this(answerText, tools, citations, cancelled, cancelled ? "CANCELLED" : "STOP");
+        }
     }
 
     public interface AgentEventListener {
@@ -72,6 +79,8 @@ public class ConsultAgentEngine {
         default void onClearDraft(ToolTraceItem thoughtStep) {
         }
 
+        default void onProgress(int round, int limit) {}
+
         void onDelta(String text);
     }
 
@@ -79,7 +88,7 @@ public class ConsultAgentEngine {
     private final ConversationContextPruner pruner;
     private final CallLogRepository callLogRepository;
     private final ObjectMapper objectMapper;
-    private final int maxIterations;
+    private final int defaultMaxIterations;
 
     public ConsultAgentEngine(
             CodeToolExecutor toolExecutor,
@@ -92,7 +101,7 @@ public class ConsultAgentEngine {
         this.pruner = pruner;
         this.callLogRepository = callLogRepository;
         this.objectMapper = objectMapper;
-        this.maxIterations = Math.max(1, properties.getAgentMaxIterations());
+        this.defaultMaxIterations = Math.max(1, properties.getAgentMaxIterations());
     }
 
     public AgentRunResult run(
@@ -127,8 +136,15 @@ public class ConsultAgentEngine {
     ) {
         List<ChatMessage> messages = new ArrayList<>();
         messages.add(pruner.buildSystemPrompt(projectName, projectOverview, projectSystemPrompt, canViewCode));
-        messages.addAll(pruner.pruneHistory(history));
-        messages.add(UserMessage.from(question));
+        var referenced = ChatAttachment.references(question, history, ctx.historyAttachment(), ctx.input());
+        messages.addAll(pruner.pruneHistory(history, referenced.isEmpty() && ctx.input() == null ? ctx.historyAttachment() : null));
+        UserMessage current = ctx.input() == null ? UserMessage.from(question) : ctx.input();
+        if (!referenced.isEmpty()) {
+            var contents = new ArrayList<>(current.contents());
+            referenced.forEach(file -> contents.addAll(file.toMessage("").contents()));
+            current = UserMessage.from(contents);
+        }
+        messages.add(current);
 
         List<ToolSpecification> toolSpecs = toolExecutor.toolSpecifications();
         List<ToolTraceItem> toolTrace = new ArrayList<>();
@@ -156,11 +172,17 @@ public class ConsultAgentEngine {
             listener.onToolEvent(planned);
         }
 
+        int maxIterations = ctx.agentMaxIterations() == null ? defaultMaxIterations : ctx.agentMaxIterations();
         for (int iter = 0; iter < maxIterations; iter++) {
             if (cancelled.get()) {
                 return new AgentRunResult(answerBuilder.toString(), List.copyOf(toolTrace), citationCollector.toCitations(), true);
             }
 
+            listener.onProgress(iter + 1, maxIterations);
+            if (iter > 0 && iter == maxIterations - Math.min(3, Math.max(1, maxIterations / 5))) {
+                messages.add(UserMessage.from("剩余 " + (maxIterations - iter)
+                        + " 轮检索。聚焦尚未验证且会改变结论的关键问题，避免重复搜索；证据充分即可作答。"));
+            }
             StringBuilder turnText = new StringBuilder();
             ChatResponse response = invokeStreamingTurn(
                     model, messages, toolSpecs, ctx, cancelled, listener::onDelta, turnText
@@ -171,10 +193,10 @@ public class ConsultAgentEngine {
             }
 
             AiMessage aiMessage = response != null ? response.aiMessage() : null;
-            if (aiMessage == null || !aiMessage.hasToolExecutionRequests()) {
+            if ("LENGTH".equals(finishReason(response)) || aiMessage == null || !aiMessage.hasToolExecutionRequests()) {
                 String finalChunk = emitMissingFallbackText(turnText, aiMessage, listener);
                 answerBuilder.append(finalChunk);
-                return new AgentRunResult(answerBuilder.toString(), List.copyOf(toolTrace), citationCollector.toCitations(), false);
+                return new AgentRunResult(answerBuilder.toString(), List.copyOf(toolTrace), citationCollector.toCitations(), false, finishReason(response));
             }
 
             // If the LLM emitted intermediate prose before invoking tools, fold it into the collapsed
@@ -248,8 +270,27 @@ public class ConsultAgentEngine {
                 answerBuilder.toString(),
                 List.copyOf(toolTrace),
                 citationCollector.toCitations(),
-                cancelled.get()
+                cancelled.get(), finishReason(finalResp)
         );
+    }
+
+    private static String finishReason(ChatResponse response) {
+        return response != null && response.finishReason() != null ? response.finishReason().name() : "UNKNOWN";
+    }
+
+    public AgentRunResult continueAnswer(StreamingChatModel model, String projectName, String projectPrompt,
+            boolean canViewCode, List<MessageEntity> history, MessageEntity original, AskContext ctx,
+            AtomicBoolean cancelled, AgentEventListener listener) {
+        List<ChatMessage> messages = new ArrayList<>();
+        messages.add(pruner.buildSystemPrompt(projectName, null, projectPrompt, canViewCode));
+        messages.addAll(pruner.pruneHistory(history.subList(0, history.size() - 1), ctx.historyAttachment()));
+        if (!original.content().isBlank()) messages.add(AiMessage.from(original.content()));
+        messages.add(UserMessage.from("上条回答因输出长度限制而中断。从最后一个字符之后直接续写，保持代码块与段落连贯，不重复已有文字、开头或代码围栏。"));
+        var text = new StringBuilder();
+        ChatResponse response = invokeStreamingTurn(model, messages, List.of(), ctx, cancelled, listener::onDelta, text);
+        String suffix = emitMissingFallbackText(text, response != null ? response.aiMessage() : null, listener);
+        return new AgentRunResult(original.content() + suffix, original.toolTrace(), original.citations(),
+                cancelled.get(), finishReason(response));
     }
 
     private ChatResponse invokeStreamingTurn(
@@ -295,7 +336,7 @@ public class ConsultAgentEngine {
             TokenUsage usage = response != null ? response.tokenUsage() : null;
             Integer promptTokens = usage != null ? usage.inputTokenCount() : null;
             Integer completionTokens = usage != null ? usage.outputTokenCount() : null;
-            recordCallLog(ctx, promptTokens, completionTokens, elapsedMs(startNs), "SUCCESS", null);
+            recordCallLog(ctx, promptTokens, completionTokens, elapsedMs(startNs), "LENGTH".equals(finishReason(response)) ? "TRUNCATED" : "SUCCESS", null);
             return response;
         } catch (CancellationException ex) {
             recordCallLog(ctx, null, null, elapsedMs(startNs), "FAILED", "已取消生成");

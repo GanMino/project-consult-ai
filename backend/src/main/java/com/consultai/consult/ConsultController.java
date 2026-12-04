@@ -68,6 +68,17 @@ public class ConsultController {
         return consultService.listMessages(user, id);
     }
 
+    @GetMapping("/{id}/messages/{messageId}/attachment")
+    public org.springframework.http.ResponseEntity<byte[]> attachment(@AuthenticationPrincipal AuthenticatedUser user,
+            @PathVariable UUID id, @PathVariable UUID messageId, @RequestParam(required = false) UUID attachmentId) {
+        ChatAttachment file = consultService.attachment(user, id, messageId, attachmentId == null ? messageId : attachmentId);
+        return org.springframework.http.ResponseEntity.ok()
+                .contentType(MediaType.parseMediaType(file.info().mediaType()))
+                .header("Content-Disposition", org.springframework.http.ContentDisposition.attachment()
+                        .filename(file.name(), java.nio.charset.StandardCharsets.UTF_8).build().toString())
+                .header("Cache-Control", "private, no-store").body(file.data());
+    }
+
     @PostMapping(value = "/{id}/ask", produces = MediaType.TEXT_EVENT_STREAM_VALUE)
     public SseEmitter ask(
             @AuthenticationPrincipal AuthenticatedUser user,
@@ -75,7 +86,18 @@ public class ConsultController {
             @Valid @RequestBody AskRequest request,
             HttpServletResponse response
     ) {
-        return consultService.askStream(user, id, request.question(), request.deepThinking(), response);
+        return consultService.askStream(user, id, request.question(), request.deepThinking(), request.files(), response);
+    }
+
+    @GetMapping("/{id}/run")
+    public ConsultService.RunSnapshot currentRun(@AuthenticationPrincipal AuthenticatedUser user, @PathVariable UUID id) {
+        return consultService.currentRun(user, id);
+    }
+
+    @PostMapping(value = "/{id}/messages/{messageId}/continue", produces = MediaType.TEXT_EVENT_STREAM_VALUE)
+    public SseEmitter continueAnswer(@AuthenticationPrincipal AuthenticatedUser user, @PathVariable UUID id,
+            @PathVariable UUID messageId, @RequestParam int offset, HttpServletResponse response) {
+        return consultService.continueAnswer(user, id, messageId, offset, response);
     }
 
     @PostMapping("/{id}/cancel")

@@ -56,6 +56,35 @@ class LlmConnectivityServiceTest {
     }
 
     @Test
+    void doesNotAcceptTextOnlyAcknowledgementAsVisionSuccess() {
+        UUID id = UUID.randomUUID();
+        var config = new LlmConfigEntity(id, "demo", "openai", null, cryptoService.encrypt("demo-key"),
+                "demo-model", null, null, true, true, OffsetDateTime.now());
+        when(llmConfigService.requireEntity(id)).thenReturn(config);
+        when(chatModelFactory.createChatModel(eq(config), eq("demo-key"), any(Duration.class), eq(256))).thenReturn(chatModel);
+        when(chatModel.chat(any(ChatRequest.class))).thenReturn(ChatResponse.builder().aiMessage(AiMessage.from("OK")).build());
+        var result = service.testVision(id, UUID.randomUUID());
+        assertThat(result.success()).isFalse();
+        verify(llmConfigService).recordVision(config, "FAILED");
+    }
+
+    @Test
+    void acceptsOnlyTheActualPixelSequence() throws Exception {
+        var challenge = VisionChallenge.create();
+        var content = (dev.langchain4j.data.message.ImageContent) challenge.message().contents().get(1);
+        var image = javax.imageio.ImageIO.read(new java.io.ByteArrayInputStream(
+                Base64.getDecoder().decode(content.image().base64Data())));
+        var observed = new StringBuilder();
+        for (int i = 0; i < 5; i++) {
+            var color = new java.awt.Color(image.getRGB(30 + 64 * i, 32));
+            observed.append(color.getBlue() > 0 ? 'B' : color.getRed() > 0 && color.getGreen() > 0 ? 'Y' :
+                    color.getRed() > 0 ? 'R' : 'G');
+        }
+        assertThat(challenge.matches(observed.toString())).isTrue();
+        assertThat(challenge.matches("OK")).isFalse();
+    }
+
+    @Test
     void recordsSuccessfulTestCallLogWithTokenUsage() {
         UUID configId = UUID.randomUUID();
         UUID operatorId = UUID.randomUUID();

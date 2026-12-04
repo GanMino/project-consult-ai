@@ -22,7 +22,7 @@ public class LlmConfigRepository {
     public List<LlmConfigEntity> findAll() {
         return jdbcClient.sql("""
                         SELECT id, name, protocol, base_url, api_key_enc, model_name,
-                               temperature, max_tokens, is_default, enabled, created_at
+                               temperature, max_tokens, is_default, enabled, created_at, vision_status
                         FROM llm_config
                         ORDER BY is_default DESC, created_at DESC
                         """)
@@ -33,7 +33,7 @@ public class LlmConfigRepository {
     public Optional<LlmConfigEntity> findById(UUID id) {
         return jdbcClient.sql("""
                         SELECT id, name, protocol, base_url, api_key_enc, model_name,
-                               temperature, max_tokens, is_default, enabled, created_at
+                               temperature, max_tokens, is_default, enabled, created_at, vision_status
                         FROM llm_config
                         WHERE id = ?
                         """)
@@ -45,7 +45,7 @@ public class LlmConfigRepository {
     public Optional<LlmConfigEntity> findDefaultEnabled() {
         return jdbcClient.sql("""
                         SELECT id, name, protocol, base_url, api_key_enc, model_name,
-                               temperature, max_tokens, is_default, enabled, created_at
+                               temperature, max_tokens, is_default, enabled, created_at, vision_status
                         FROM llm_config
                         WHERE is_default = TRUE AND enabled = TRUE
                         LIMIT 1
@@ -75,12 +75,14 @@ public class LlmConfigRepository {
                 .update();
     }
 
-    public void update(LlmConfigEntity entity) {
-        jdbcClient.sql("""
+    public String update(LlmConfigEntity entity) {
+        return jdbcClient.sql("""
                         UPDATE llm_config
                         SET name = ?, protocol = ?, base_url = ?, api_key_enc = ?, model_name = ?,
-                            temperature = ?, max_tokens = ?, is_default = ?, enabled = ?
-                        WHERE id = ?
+                            temperature = ?, max_tokens = ?, is_default = ?, enabled = ?,
+                            vision_status = CASE WHEN protocol IS NOT DISTINCT FROM ? AND base_url IS NOT DISTINCT FROM ?
+                                AND model_name = ? AND api_key_enc = ? THEN vision_status ELSE 'UNKNOWN' END
+                        WHERE id = ? RETURNING vision_status
                         """)
                 .param(entity.name())
                 .param(entity.protocol())
@@ -91,8 +93,17 @@ public class LlmConfigRepository {
                 .param(entity.maxTokens())
                 .param(entity.isDefault())
                 .param(entity.enabled())
+                .param(entity.protocol()).param(entity.baseUrl()).param(entity.modelName()).param(entity.apiKeyEnc())
                 .param(entity.id())
-                .update();
+                .query(String.class).single();
+    }
+
+    public int recordVision(LlmConfigEntity tested, String status) {
+        return jdbcClient.sql("""
+                UPDATE llm_config SET vision_status=? WHERE id=? AND protocol=? AND base_url IS NOT DISTINCT FROM ?
+                AND model_name=? AND api_key_enc=?
+                """).param(status).param(tested.id()).param(tested.protocol()).param(tested.baseUrl())
+                .param(tested.modelName()).param(tested.apiKeyEnc()).update();
     }
 
     public void clearDefault() {
@@ -142,7 +153,7 @@ public class LlmConfigRepository {
                 rs.getObject("max_tokens", Integer.class),
                 rs.getBoolean("is_default"),
                 rs.getBoolean("enabled"),
-                rs.getObject("created_at", OffsetDateTime.class)
+                rs.getObject("created_at", OffsetDateTime.class), rs.getString("vision_status")
         );
     }
 }

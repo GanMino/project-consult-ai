@@ -7,6 +7,7 @@ import org.springframework.scheduling.annotation.Async;
 import org.springframework.stereotype.Component;
 
 import java.nio.file.Path;
+import java.util.Map;
 import java.util.UUID;
 
 /**
@@ -45,12 +46,13 @@ public class ProjectAsyncWorker {
             boolean initSubmodules,
             GitCredential credential,
             Path managedProjectRoot,
-            Path repoDir
+            Path repoDir,
+            Map<String, String> submoduleBranches
     ) {
         String[] secrets = credential != null ? credential.secrets() : new String[0];
         try {
             SubmoduleSyncReport report = gitRepositoryService.cloneRepository(
-                    gitUrl, gitBranch, initSubmodules, credential, managedProjectRoot, repoDir
+                    gitUrl, gitBranch, initSubmodules, credential, managedProjectRoot, repoDir, submoduleBranches
             );
             String warningSummary = report != null ? report.formatWarningsSummary() : null;
             projectRepository.updateStatusAndOverviewStatus(projectId, "READY", warningSummary, "ANALYZING");
@@ -70,12 +72,13 @@ public class ProjectAsyncWorker {
             boolean initSubmodules,
             GitCredential credential,
             Path managedProjectRoot,
-            Path repoDir
+            Path repoDir,
+            Map<String, String> submoduleBranches
     ) {
         String[] secrets = credential != null ? credential.secrets() : new String[0];
         try {
             SubmoduleSyncReport report = gitRepositoryService.pullRepository(
-                    gitUrl, gitBranch, initSubmodules, credential, managedProjectRoot, repoDir
+                    gitUrl, gitBranch, initSubmodules, credential, managedProjectRoot, repoDir, submoduleBranches
             );
             String warningSummary = report != null ? report.formatWarningsSummary() : null;
             projectRepository.updateStatusAndOverviewStatus(projectId, "READY", warningSummary, "ANALYZING");

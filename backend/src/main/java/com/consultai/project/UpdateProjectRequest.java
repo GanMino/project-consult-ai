@@ -3,6 +3,7 @@ package com.consultai.project;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.Size;
 
+import java.util.Map;
 import java.util.UUID;
 
 public record UpdateProjectRequest(
@@ -15,6 +16,8 @@ public record UpdateProjectRequest(
         Boolean clearGitCredential,
         UUID llmConfigId,
         @Size(max = 8000, message = "工程全局 Prompt 不能超过 8000 个字符") String systemPrompt,
-        String citationVisibility
+        String citationVisibility,
+        @jakarta.validation.constraints.Positive(message = "检索轮数必须为正整数") Integer agentMaxIterations,
+        Map<String, String> submoduleBranches
 ) {
 }

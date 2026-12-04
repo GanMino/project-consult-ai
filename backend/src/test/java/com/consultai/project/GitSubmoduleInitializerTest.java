@@ -1,6 +1,11 @@
 package com.consultai.project;
 
 import com.consultai.common.AppException;
+import org.eclipse.jgit.api.Git;
+import org.eclipse.jgit.dircache.DirCacheEditor;
+import org.eclipse.jgit.dircache.DirCacheEntry;
+import org.eclipse.jgit.lib.FileMode;
+import org.eclipse.jgit.lib.ObjectId;
 import org.eclipse.jgit.transport.CredentialsProvider;
 import org.eclipse.jgit.transport.UsernamePasswordCredentialsProvider;
 import org.junit.jupiter.api.Test;
@@ -52,7 +57,7 @@ class GitSubmoduleInitializerTest {
                 """);
 
         Map<String, CredentialsProvider> capturedCreds = new HashMap<>();
-        GitSubmoduleInitializer initializer = new GitSubmoduleInitializer((dir, name, path, resolvedUrl, creds) -> {
+        GitSubmoduleInitializer initializer = new GitSubmoduleInitializer((dir, path, branch, resolvedUrl, creds) -> {
             capturedCreds.put(path, creds);
             Path target = dir.resolve(path);
             Files.createDirectories(target);
@@ -78,6 +83,102 @@ class GitSubmoduleInitializerTest {
         assertThat(capturedCreds.get("libs/internal")).isSameAs(parentCreds);
         assertThat(capturedCreds.get("nested/core")).isSameAs(parentCreds);
         assertThat(capturedCreds.get("vendor/public")).isNull();
+    }
+
+    @Test
+    void syncsRemoteBranchTipsAtRootRelativePathsAndRestoresParentGitlinks(@TempDir Path temporary) throws Exception {
+        URI parentUrl = URI.create("https://git.example.org/main.git");
+        String childUrl = "https://git.example.org/child.git";
+        String nestedUrl = "https://git.example.org/core.git";
+        Path project = temporary.resolve("main");
+        Path childSource = temporary.resolve("child-source");
+        Path coreSource = temporary.resolve("core-source");
+        Map<String, Path> fixtureRemotes = Map.of(childUrl, childSource, nestedUrl, coreSource);
+        GitSubmoduleInitializer initializer = new GitSubmoduleInitializer((dir, path, branch, url, credentials) ->
+                GitSubmoduleInitializer.defaultSyncAndUpdate(dir, path, branch, fixtureRemotes.get(url).toUri().toString(), credentials));
+
+        try (Git core = Git.init().setInitialBranch("master").setDirectory(coreSource.toFile()).call();
+             Git child = Git.init().setInitialBranch("master").setDirectory(childSource.toFile()).call();
+             Git main = Git.init().setInitialBranch("master").setDirectory(project.toFile()).call()) {
+            ObjectId corePinned = commitText(core, "revision.txt", "core-pinned");
+            core.checkout().setCreateBranch(true).setName("topic/core").call();
+            ObjectId coreTip = commitText(core, "revision.txt", "core-branch");
+
+            ObjectId childPinned = commitGitlink(child, "nested/core", nestedUrl, corePinned);
+            child.checkout().setCreateBranch(true).setName("release/2.x").call();
+            ObjectId childTip = commitText(child, "revision.txt", "child-branch");
+            ObjectId parentHead = commitGitlink(main, "libs/child", childUrl, childPinned);
+
+            var branches = Map.of("libs/child", "release/2.x", "libs/child/nested/core", "topic/core");
+            Path childDir = project.resolve("libs/child");
+            Path coreDir = childDir.resolve("nested/core");
+            var report = initializer.syncAndUpdateSubmodules(project, parentUrl, null, branches);
+            assertThat(report.warnings()).isEmpty();
+            assertThat(report.items()).extracting(SubmoduleStatusItem::path)
+                    .containsExactly("libs/child", "libs/child/nested/core");
+            assertThat(headAt(childDir)).isEqualTo(childTip);
+            assertThat(headAt(coreDir)).isEqualTo(coreTip);
+
+            ObjectId newer = commitText(child, "revision.txt", "newer");
+            initializer.syncAndUpdateSubmodules(project, parentUrl, null, branches);
+            assertThat(headAt(childDir)).isEqualTo(newer);
+            assertThat(headAt(project)).isEqualTo(parentHead);
+            assertThat(main.getRepository().getBranch()).isEqualTo("master");
+
+            child.checkout().setCreateBranch(true).setName("no-nested").call();
+            child.rm().addFilepattern("nested/core").setCached(true).call();
+            commitText(child, ".gitmodules", "");
+            Files.createDirectories(childSource.resolve("nested/core"));
+            commitText(child, "nested/core/ordinary.txt", "ordinary directory");
+            initializer.syncAndUpdateSubmodules(project, parentUrl, null, Map.of("libs/child", "no-nested"));
+            assertThat(coreDir.resolve("revision.txt")).doesNotExist();
+            assertThat(Files.readString(coreDir.resolve("ordinary.txt"))).isEqualTo("ordinary directory");
+
+            child.rm().addFilepattern("nested/core/ordinary.txt").call();
+            Files.createDirectories(childSource.resolve("nested"));
+            commitText(child, "nested/core", "ordinary file");
+            initializer.syncAndUpdateSubmodules(project, parentUrl, null, branches);
+            initializer.syncAndUpdateSubmodules(project, parentUrl, null, Map.of("libs/child", "no-nested"));
+            assertThat(Files.readString(coreDir)).isEqualTo("ordinary file");
+
+            assertThatThrownBy(() -> initializer.syncAndUpdateSubmodules(project, parentUrl, null,
+                    Map.of("libs/child", "no-longer-exists")))
+                    .hasMessageContaining("libs/child").hasMessageContaining("no-longer-exists");
+            assertThatThrownBy(() -> initializer.syncAndUpdateSubmodules(project, parentUrl, null,
+                    Map.of("unknown/path", "topic")))
+                    .hasMessageContaining("unknown/path");
+
+            assertThat(initializer.syncAndUpdateSubmodules(project, parentUrl, null, Map.of()).warnings()).isEmpty();
+            assertThat(headAt(childDir)).isEqualTo(childPinned);
+            assertThat(headAt(coreDir)).isEqualTo(corePinned);
+        }
+    }
+
+    private static ObjectId headAt(Path worktree) throws Exception {
+        try (Git git = Git.open(worktree.toFile())) {
+            return git.getRepository().resolve("HEAD");
+        }
+    }
+
+    private static ObjectId commitText(Git git, String path, String content) throws Exception {
+        Files.writeString(git.getRepository().getWorkTree().toPath().resolve(path), content);
+        git.add().addFilepattern(path).call();
+        return git.commit().setAuthor("Test", "test@example.org").setCommitter("Test", "test@example.org")
+                .setMessage(content).call().getId();
+    }
+
+    private static ObjectId commitGitlink(Git git, String path, String url, ObjectId target) throws Exception {
+        var cache = git.getRepository().lockDirCache();
+        var editor = cache.editor();
+        editor.add(new DirCacheEditor.PathEdit(path) {
+            @Override
+            public void apply(DirCacheEntry entry) {
+                entry.setFileMode(FileMode.GITLINK);
+                entry.setObjectId(target);
+            }
+        });
+        editor.commit();
+        return commitText(git, ".gitmodules", "[submodule \"library\"]\n    path = " + path + "\n    url = " + url + "\n");
     }
 
     @Test
@@ -117,7 +218,7 @@ class GitSubmoduleInitializerTest {
                     url = https://git.internal/org/ok.git
                 """);
 
-        GitSubmoduleInitializer initializer = new GitSubmoduleInitializer((dir, name, path, url, creds) -> {
+        GitSubmoduleInitializer initializer = new GitSubmoduleInitializer((dir, path, branch, url, creds) -> {
             if ("libs/broken".equals(path)) {
                 throw new IllegalStateException("403 Forbidden with token my-top-secret-token");
             }
@@ -160,7 +261,7 @@ class GitSubmoduleInitializerTest {
                 """);
 
         AtomicInteger level = new AtomicInteger(1);
-        GitSubmoduleInitializer initializer = new GitSubmoduleInitializer((dir, name, path, url, creds) -> {
+        GitSubmoduleInitializer initializer = new GitSubmoduleInitializer((dir, path, branch, url, creds) -> {
             Path target = dir.resolve(path);
             Files.createDirectories(target);
             int cur = level.getAndIncrement();

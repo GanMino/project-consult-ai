@@ -68,9 +68,10 @@ public class AdminProjectController {
             @RequestParam(value = "llmConfigId", required = false) UUID llmConfigId,
             @RequestParam(value = "systemPrompt", required = false) String systemPrompt,
             @RequestParam(value = "citationVisibility", required = false) String citationVisibility,
+            @RequestParam(value = "agentMaxIterations", required = false) Integer agentMaxIterations,
             @RequestPart("file") MultipartFile file
     ) {
-        return projectService.createZipProject(name, description, llmConfigId, systemPrompt, citationVisibility, file);
+        return projectService.createZipProject(name, description, llmConfigId, systemPrompt, citationVisibility, agentMaxIterations, file);
     }
 
     @PutMapping("/{id}")

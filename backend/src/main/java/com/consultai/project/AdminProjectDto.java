@@ -1,6 +1,7 @@
 package com.consultai.project;
 
 import java.time.OffsetDateTime;
+import java.util.Map;
 import java.util.UUID;
 
 /**
@@ -24,6 +25,8 @@ public record AdminProjectDto(
         String systemPrompt,
         String citationVisibility,
         OffsetDateTime createdAt,
-        OffsetDateTime updatedAt
+        OffsetDateTime updatedAt,
+        Integer agentMaxIterations,
+        Map<String, String> submoduleBranches
 ) {
 }

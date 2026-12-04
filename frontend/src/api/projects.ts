@@ -13,6 +13,7 @@ export interface AdminProjectItem {
   sourceRef: string | null;
   gitBranch: string | null;
   initSubmodules: boolean;
+  submoduleBranches: Record<string, string>;
   hasGitCredential: boolean;
   status: ProjectStatus;
   errorMessage: string | null;
@@ -21,6 +22,7 @@ export interface AdminProjectItem {
   overviewError: string | null;
   llmConfigId: string | null;
   systemPrompt: string | null;
+  agentMaxIterations: number | null;
   citationVisibility: CitationVisibility;
   createdAt: string;
   updatedAt: string;
@@ -38,6 +40,7 @@ export interface UserProjectItem {
 export interface ProjectCapabilities {
   hostDirEnabled: boolean;
   maxUploadSizeMb: number;
+  defaultAgentMaxIterations?: number;
 }
 
 export interface CreateDirProjectPayload {
@@ -46,6 +49,7 @@ export interface CreateDirProjectPayload {
   subPath: string;
   llmConfigId?: string | null;
   systemPrompt?: string | null;
+  agentMaxIterations?: number | null;
   citationVisibility?: CitationVisibility;
 }
 
@@ -55,10 +59,12 @@ export interface CreateGitProjectPayload {
   gitUrl: string;
   gitBranch?: string | null;
   initSubmodules: boolean;
+  submoduleBranches?: Record<string, string>;
   gitUsername?: string | null;
   gitToken?: string | null;
   llmConfigId?: string | null;
   systemPrompt?: string | null;
+  agentMaxIterations?: number | null;
   citationVisibility?: CitationVisibility;
 }
 
@@ -67,11 +73,13 @@ export interface UpdateProjectPayload {
   description?: string | null;
   gitBranch?: string | null;
   initSubmodules?: boolean;
+  submoduleBranches?: Record<string, string>;
   gitUsername?: string | null;
   gitToken?: string | null;
   clearGitCredential?: boolean;
   llmConfigId?: string | null;
   systemPrompt?: string | null;
+  agentMaxIterations?: number | null;
   citationVisibility?: CitationVisibility;
 }
 

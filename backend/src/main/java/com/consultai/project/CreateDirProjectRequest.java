@@ -11,6 +11,7 @@ public record CreateDirProjectRequest(
         @NotBlank(message = "子目录路径不能为空") String subPath,
         UUID llmConfigId,
         @Size(max = 8000, message = "工程全局 Prompt 不能超过 8000 个字符") String systemPrompt,
-        String citationVisibility
+        String citationVisibility,
+        @jakarta.validation.constraints.Positive(message = "检索轮数必须为正整数") Integer agentMaxIterations
 ) {
 }

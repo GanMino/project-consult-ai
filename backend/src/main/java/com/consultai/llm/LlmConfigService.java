@@ -23,6 +23,10 @@ public class LlmConfigService {
         this.cryptoService = cryptoService;
     }
 
+    public void recordVision(LlmConfigEntity config, String status) {
+        if (repository.recordVision(config, status) == 0) throw AppException.conflict("MODEL_CHANGED", "模型配置已变更，请重新测试");
+    }
+
     public List<LlmConfigDto> listAll() {
         return repository.findAll().stream()
                 .map(this::toDto)
@@ -98,8 +102,7 @@ public class LlmConfigService {
                 enabled,
                 existing.createdAt()
         );
-        repository.update(updated);
-        return toDto(updated);
+        return toDto(updated, repository.update(updated));
     }
 
     @Transactional
@@ -209,6 +212,10 @@ public class LlmConfigService {
     }
 
     private LlmConfigDto toDto(LlmConfigEntity entity) {
+        return toDto(entity, entity.visionStatus());
+    }
+
+    private LlmConfigDto toDto(LlmConfigEntity entity, String visionStatus) {
         String plain = cryptoService.decrypt(entity.apiKeyEnc());
         return new LlmConfigDto(
                 entity.id(),
@@ -221,7 +228,7 @@ public class LlmConfigService {
                 entity.maxTokens(),
                 entity.isDefault(),
                 entity.enabled(),
-                entity.createdAt()
+                entity.createdAt(), visionStatus
         );
     }
 }

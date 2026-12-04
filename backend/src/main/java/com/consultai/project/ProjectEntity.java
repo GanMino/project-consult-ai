@@ -1,6 +1,7 @@
 package com.consultai.project;
 
 import java.time.OffsetDateTime;
+import java.util.Map;
 import java.util.UUID;
 
 /**
@@ -26,7 +27,9 @@ public record ProjectEntity(
         String citationVisibility,
         OffsetDateTime deletedAt,
         OffsetDateTime createdAt,
-        OffsetDateTime updatedAt
+        OffsetDateTime updatedAt,
+        Integer agentMaxIterations,
+        Map<String, String> submoduleBranches
 ) {
     public static final String CITATION_ADMIN_ONLY = "ADMIN_ONLY";
     public static final String CITATION_ALL = "ALL";
@@ -66,7 +69,9 @@ public record ProjectEntity(
                 systemPrompt,
                 citationVisibility != null ? citationVisibility : CITATION_ADMIN_ONLY,
                 createdAt,
-                updatedAt
+                updatedAt,
+                agentMaxIterations,
+                submoduleBranches
         );
     }
 

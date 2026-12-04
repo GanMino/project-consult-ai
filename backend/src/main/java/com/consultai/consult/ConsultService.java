@@ -47,10 +47,18 @@ public class ConsultService {
 
     static final class ActiveStream {
         final SseEmitter emitter;
+        final UUID answerId;
+        final StringBuilder draft = new StringBuilder();
+        final Map<Integer, ToolTraceItem> trace = new java.util.LinkedHashMap<>();
+        int round;
+        int limit;
+        volatile boolean detached;
+        volatile boolean ready;
         final AtomicBoolean cancelled = new AtomicBoolean(false);
         final Object sendLock = new Object();
 
-        ActiveStream(SseEmitter emitter) {
+        ActiveStream(SseEmitter emitter, UUID answerId) {
+            this.answerId = answerId;
             this.emitter = emitter;
         }
     }
@@ -140,10 +148,19 @@ public class ConsultService {
                             dto.content(),
                             sanitizeToolTrace(dto.toolTrace()),
                             List.of(),
-                            dto.createdAt()
+                            dto.finishReason(), dto.sourceRevision(), dto.createdAt(), dto.attachments()
                     );
                 })
                 .toList();
+    }
+
+    public ChatAttachment attachment(AuthenticatedUser user, UUID conversationId, UUID messageId, UUID attachmentId) {
+        requireOwnedConversation(user.id(), conversationId);
+        return messageRepository.attachment(conversationId, messageId, attachmentId);
+    }
+
+    public String projectVision(UUID projectId) {
+        return llmConfigService.resolveActiveConfigForProject(requireReadyActiveProject(projectId).llmConfigId()).visionStatus();
     }
 
     public ProjectFileViewDto readProjectFile(
@@ -168,8 +185,34 @@ public class ConsultService {
             UUID conversationId,
             String rawQuestion,
             boolean deepThinking,
+            List<ChatAttachment> attachments,
             HttpServletResponse response
     ) {
+        return start(user, conversationId, rawQuestion, deepThinking, attachments, null, 0, response);
+    }
+
+    public SseEmitter continueAnswer(AuthenticatedUser user, UUID conversationId, UUID messageId,
+            int offset, HttpServletResponse response) {
+        return start(user, conversationId, "续写", false, List.of(), messageId, offset, response);
+    }
+
+    public record RunSnapshot(boolean active, UUID messageId, String content, List<ToolTraceItem> toolTrace,
+                              int round, int limit) {}
+
+    public RunSnapshot currentRun(AuthenticatedUser user, UUID conversationId) {
+        ConversationEntity conv = requireOwnedConversation(user.id(), conversationId);
+        ActiveStream stream = activeStreams.get(conversationId);
+        if (stream == null || !stream.ready) return new RunSnapshot(false, null, "", List.of(), 0, 0);
+        boolean canView = ProjectEntity.allowsCodeLocations(conv.projectCitationVisibility(), roleOf(user));
+        synchronized (stream.sendLock) {
+            List<ToolTraceItem> tools = List.copyOf(stream.trace.values());
+            return new RunSnapshot(true, stream.answerId, stream.draft.toString(),
+                    canView ? tools : sanitizeToolTrace(tools), stream.round, stream.limit);
+        }
+    }
+
+    private SseEmitter start(AuthenticatedUser user, UUID conversationId, String rawQuestion, boolean deepThinking,
+            List<ChatAttachment> attachments, UUID resumeId, int offset, HttpServletResponse response) {
         UUID userId = user.id();
         String userRole = roleOf(user);
         ConversationEntity conversation = requireOwnedConversation(userId, conversationId);
@@ -180,12 +223,17 @@ public class ConsultService {
             throw AppException.badRequest("EMPTY_QUESTION", "提问内容不能为空");
         }
         String question = rawQuestion.trim();
+        var input = attachments == null || attachments.isEmpty() ? null : ChatAttachment.message(question, attachments);
 
         LlmConfigEntity config = llmConfigService.resolveActiveConfigForProject(project.llmConfigId());
+        if ("FAILED".equals(config.visionStatus()) && attachments != null && attachments.stream()
+                .anyMatch(f -> f.info().mediaType().startsWith("image/"))) {
+            throw AppException.badRequest("MODEL_VISION_FAILED", "当前模型未通过识图测试，请移除图片或更换模型");
+        }
         String plainApiKey = cryptoService.decrypt(config.apiKeyEnc());
 
         SseEmitter emitter = new SseEmitter(SSE_TIMEOUT_MS);
-        ActiveStream activeStream = new ActiveStream(emitter);
+        ActiveStream activeStream = new ActiveStream(emitter, resumeId != null ? resumeId : UUID.randomUUID());
         if (activeStreams.putIfAbsent(conversationId, activeStream) != null) {
             throw AppException.conflict("CONVERSATION_BUSY", "当前会话正在生成回答，请等待完成或点击停止生成");
         }
@@ -193,18 +241,23 @@ public class ConsultService {
         List<MessageEntity> historyBeforeTurn;
         try {
             historyBeforeTurn = messageRepository.findByConversationId(conversationId);
-            messageRepository.insert(
-                    UUID.randomUUID(),
-                    conversationId,
-                    "user",
-                    question,
-                    null,
-                    null,
-                    OffsetDateTime.now(ZoneOffset.UTC)
-            );
-            if (DEFAULT_TITLE.equals(conversation.title())) {
-                conversationRepository.updateTitle(conversationId, deriveAutoTitle(question));
+            if (resumeId == null) {
+                UUID messageId = UUID.randomUUID();
+                if (input == null) {
+                    messageRepository.insert(messageId, conversationId, "user", question, null, null, OffsetDateTime.now(ZoneOffset.UTC));
+                } else {
+                    messageRepository.insertWithAttachments(messageId, conversationId, question, attachments);
+                }
+                if (DEFAULT_TITLE.equals(conversation.title())) conversationRepository.updateTitle(conversationId, deriveAutoTitle(question));
+            } else {
+                MessageEntity last = historyBeforeTurn.isEmpty() ? null : historyBeforeTurn.getLast();
+                if (last == null || !last.id().equals(resumeId) || !"LENGTH".equals(last.finishReason()) || last.content().length() != offset) {
+                    throw AppException.conflict("ANSWER_CHANGED", "回答状态已变化，请刷新后重试");
+                }
+                activeStream.draft.append(last.content());
+                if (last.toolTrace() != null) last.toolTrace().forEach(t -> activeStream.trace.put(t.step(), t));
             }
+            activeStream.ready = true;
         } catch (RuntimeException ex) {
             activeStreams.remove(conversationId, activeStream);
             throw ex;
@@ -215,10 +268,7 @@ public class ConsultService {
             response.setHeader("Cache-Control", "no-cache, no-transform");
         }
 
-        Runnable cleanup = () -> {
-            activeStream.cancelled.set(true);
-            activeStreams.remove(conversationId, activeStream);
-        };
+        Runnable cleanup = () -> activeStream.detached = true;
         emitter.onCompletion(cleanup);
         emitter.onTimeout(cleanup);
         emitter.onError(err -> cleanup.run());
@@ -230,9 +280,16 @@ public class ConsultService {
                 TimeUnit.SECONDS
         );
 
-        consultStreamExecutor.execute(() -> runAgentStream(
-                userId, canViewCode, conversationId, project, config, plainApiKey, historyBeforeTurn, question, deepThinking, activeStream, heartbeat
-        ));
+        try {
+            consultStreamExecutor.execute(() -> runAgentStream(
+                    userId, canViewCode, conversationId, project, config, plainApiKey, historyBeforeTurn,
+                    question, deepThinking, input, activeStream, heartbeat, resumeId != null
+            ));
+        } catch (RuntimeException ex) {
+            heartbeat.cancel(false);
+            activeStreams.remove(conversationId, activeStream);
+            throw ex;
+        }
 
         return emitter;
     }
@@ -243,16 +300,8 @@ public class ConsultService {
     }
 
     boolean cancelStreamInternal(UUID conversationId) {
-        ActiveStream existing = activeStreams.remove(conversationId);
-        if (existing == null) {
-            return false;
-        }
-        existing.cancelled.set(true);
-        try {
-            existing.emitter.complete();
-        } catch (Exception ignored) {
-        }
-        return true;
+        ActiveStream existing = activeStreams.get(conversationId);
+        return existing != null && existing.cancelled.compareAndSet(false, true);
     }
 
     boolean isStreamLocked(UUID conversationId) {
@@ -269,109 +318,101 @@ public class ConsultService {
             List<MessageEntity> history,
             String question,
             boolean deepThinking,
+            dev.langchain4j.data.message.UserMessage input,
             ActiveStream activeStream,
-            ScheduledFuture<?> heartbeat
+            ScheduledFuture<?> heartbeat,
+            boolean continuation
     ) {
+        String revision = null;
         try {
+            revision = continuation ? history.getLast().sourceRevision() : SourceRevision.capture(project);
             StreamingChatModel model = chatModelFactory.createStreamingChatModel(config, plainApiKey, LLM_HTTP_TIMEOUT);
             ConsultAgentEngine.AskContext ctx = new ConsultAgentEngine.AskContext(
-                    userId, project.id(), conversationId, config, plainApiKey, deepThinking
+                    userId, project.id(), conversationId, config, plainApiKey, deepThinking, input,
+                    id -> messageRepository.attachment(conversationId, id), project.agentMaxIterations()
             );
 
-            ConsultAgentEngine.AgentRunResult result = agentEngine.run(
-                    model,
-                    Path.of(project.rootPath()),
-                    project.name(),
-                    project.overviewText(),
-                    project.systemPrompt(),
-                    canViewCode,
-                    history,
-                    question,
-                    ctx,
-                    activeStream.cancelled,
-                    new ConsultAgentEngine.AgentEventListener() {
-                        @Override
-                        public void onToolEvent(ToolTraceItem item) {
-                            if (!activeStream.cancelled.get()) {
-                                sendEventQuietly(activeStream, "tool", canViewCode ? item : sanitizeToolTraceItem(item));
-                            }
-                        }
-
-                        @Override
-                        public void onClearDraft(ToolTraceItem thoughtStep) {
-                            if (!activeStream.cancelled.get()) {
-                                ToolTraceItem safeThought = canViewCode ? thoughtStep : sanitizeToolTraceItem(thoughtStep);
-                                sendEventQuietly(activeStream, "clear_draft", Map.of("thought", safeThought));
-                            }
-                        }
-
-                        @Override
-                        public void onDelta(String text) {
-                            if (!activeStream.cancelled.get()) {
-                                sendEventQuietly(activeStream, "delta", Map.of("text", text));
-                            }
-                        }
+            ConsultAgentEngine.AgentEventListener listener = new ConsultAgentEngine.AgentEventListener() {
+                @Override
+                public void onProgress(int round, int limit) {
+                    synchronized (activeStream.sendLock) {
+                        activeStream.round = round;
+                        activeStream.limit = limit;
                     }
-            );
-
-            if (activeStream.cancelled.get() || result.cancelled()) {
-                if (result.answerText() != null && !result.answerText().isBlank()) {
-                    messageRepository.insert(
-                            UUID.randomUUID(),
-                            conversationId,
-                            "assistant",
-                            result.answerText(),
-                            result.toolTrace(),
-                            result.citations(),
-                            OffsetDateTime.now(ZoneOffset.UTC)
-                    );
+                    sendEventQuietly(activeStream, "progress", Map.of("round", round, "limit", limit));
                 }
-                return;
-            }
 
-            UUID assistantMsgId = UUID.randomUUID();
-            messageRepository.insert(
-                    assistantMsgId,
-                    conversationId,
-                    "assistant",
-                    result.answerText(),
-                    result.toolTrace(),
-                    result.citations(),
-                    OffsetDateTime.now(ZoneOffset.UTC)
-            );
+                @Override
+                public void onToolEvent(ToolTraceItem item) {
+                    if (!activeStream.cancelled.get()) {
+                        synchronized (activeStream.sendLock) { activeStream.trace.put(item.step(), item); }
+                        sendEventQuietly(activeStream, "tool", canViewCode ? item : sanitizeToolTraceItem(item));
+                    }
+                }
 
-            sendEventQuietly(activeStream, "done", Map.of(
-                    "messageId", assistantMsgId.toString(),
-                    "citations", canViewCode ? result.citations() : List.of()
-            ));
-            activeStream.emitter.complete();
+                @Override
+                public void onClearDraft(ToolTraceItem thoughtStep) {
+                    if (!activeStream.cancelled.get()) {
+                        synchronized (activeStream.sendLock) {
+                            activeStream.draft.setLength(0);
+                            activeStream.trace.put(thoughtStep.step(), thoughtStep);
+                        }
+                        ToolTraceItem safeThought = canViewCode ? thoughtStep : sanitizeToolTraceItem(thoughtStep);
+                        sendEventQuietly(activeStream, "clear_draft", Map.of("thought", safeThought));
+                    }
+                }
+
+                @Override
+                public void onDelta(String text) {
+                    if (!activeStream.cancelled.get()) {
+                        synchronized (activeStream.sendLock) { activeStream.draft.append(text); }
+                        sendEventQuietly(activeStream, "delta", Map.of("text", text));
+                    }
+                }
+            };
+            ConsultAgentEngine.AgentRunResult result = continuation
+                    ? agentEngine.continueAnswer(model, project.name(), project.systemPrompt(), canViewCode, history,
+                            history.getLast(), ctx, activeStream.cancelled, listener)
+                    : agentEngine.run(model, Path.of(project.rootPath()), project.name(), project.overviewText(),
+                            project.systemPrompt(), canViewCode, history, question, ctx, activeStream.cancelled, listener);
+
+            String finish = activeStream.cancelled.get() || result.cancelled() ? "CANCELLED" : result.finishReason();
+            if (!continuation) revision = SourceRevision.finish(project, revision);
+            messageRepository.saveAnswer(activeStream.answerId, conversationId, result, finish, revision, continuation);
+            var done = new java.util.HashMap<String, Object>();
+            done.put("messageId", activeStream.answerId);
+            done.put("finishReason", finish);
+            done.put("sourceRevision", revision);
+            done.put("citations", canViewCode && result.citations() != null ? result.citations() : List.of());
+            sendEventQuietly(activeStream, "done", done);
         } catch (Exception ex) {
-            if (!activeStream.cancelled.get()) {
-                String safeErr = SecretSanitizer.sanitize(
-                        ex.getMessage() != null && !ex.getMessage().isBlank() ? ex.getMessage() : "问答服务异常",
-                        plainApiKey
-                );
-                sendEventQuietly(activeStream, "error", Map.of(
-                        "code", "LLM_STREAM_ERROR",
-                        "message", safeErr
-                ));
+            String safeErr = SecretSanitizer.sanitize(ex.getMessage() == null ? "问答服务异常" : ex.getMessage(), plainApiKey);
+            if (!continuation) {
+                ConsultAgentEngine.AgentRunResult partial;
+                synchronized (activeStream.sendLock) {
+                    String body = activeStream.draft.isEmpty() ? safeErr : activeStream.draft.toString();
+                    partial = new ConsultAgentEngine.AgentRunResult(body, List.copyOf(activeStream.trace.values()), List.of(), false);
+                }
                 try {
-                    activeStream.emitter.complete();
-                } catch (Exception ignored) {
+                    messageRepository.saveAnswer(activeStream.answerId, conversationId, partial, "ERROR", revision, false);
+                } catch (RuntimeException saveFailure) {
+                    org.slf4j.LoggerFactory.getLogger(ConsultService.class).warn("Could not persist failed answer {}", activeStream.answerId);
                 }
             }
+            sendEventQuietly(activeStream, "error", Map.of("code", "LLM_STREAM_ERROR", "message", safeErr));
         } finally {
             heartbeat.cancel(false);
             activeStreams.remove(conversationId, activeStream);
+            try { activeStream.emitter.complete(); } catch (RuntimeException ignored) {}
         }
     }
 
     private void sendEventQuietly(ActiveStream stream, String eventName, Object payload) {
-        if (stream.cancelled.get()) {
+        if (stream.detached) {
             return;
         }
         synchronized (stream.sendLock) {
-            if (stream.cancelled.get()) {
+            if (stream.detached) {
                 return;
             }
             try {
@@ -379,23 +420,23 @@ public class ConsultService {
                         .name(eventName)
                         .data(payload, MediaType.APPLICATION_JSON));
             } catch (Exception ex) {
-                stream.cancelled.set(true);
+                stream.detached = true;
             }
         }
     }
 
     private void sendHeartbeatQuietly(ActiveStream stream) {
-        if (stream.cancelled.get()) {
+        if (stream.detached) {
             return;
         }
         synchronized (stream.sendLock) {
-            if (stream.cancelled.get()) {
+            if (stream.detached) {
                 return;
             }
             try {
                 stream.emitter.send(SseEmitter.event().comment("heartbeat"));
             } catch (Exception ex) {
-                stream.cancelled.set(true);
+                stream.detached = true;
             }
         }
     }

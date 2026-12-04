@@ -8,6 +8,7 @@ import org.eclipse.jgit.api.Git;
 import org.eclipse.jgit.api.PullCommand;
 import org.eclipse.jgit.api.PullResult;
 import org.eclipse.jgit.lib.Ref;
+import org.eclipse.jgit.lib.SubmoduleConfig.FetchRecurseSubmodulesMode;
 import org.eclipse.jgit.transport.CredentialsProvider;
 import org.springframework.stereotype.Service;
 
@@ -16,6 +17,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 
 /**
  * Executes secure JGit clone and pull operations with {@code setCloneSubmodules(false)}
@@ -41,7 +43,8 @@ public class GitRepositoryService {
             boolean initSubmodules,
             GitCredential credential,
             Path managedProjectRoot,
-            Path repoDir
+            Path repoDir,
+            Map<String, String> submoduleBranches
     ) {
         URI parentUri = GitUrlValidator.validateHttpGitUrl(gitUrl);
         List<CredentialsProvider> candidates = credential != null ? credential.toCandidateProviders() : List.of();
@@ -53,7 +56,7 @@ public class GitRepositoryService {
             );
 
             if (initSubmodules) {
-                return submoduleInitializer.syncAndUpdateSubmodules(repoDir, parentUri, winningCreds, secrets);
+                return submoduleInitializer.syncAndUpdateSubmodules(repoDir, parentUri, winningCreds, submoduleBranches, secrets);
             }
             return SubmoduleSyncReport.empty();
         } catch (SubmoduleSecurityException secEx) {
@@ -75,10 +78,11 @@ public class GitRepositoryService {
             boolean initSubmodules,
             GitCredential credential,
             Path managedProjectRoot,
-            Path repoDir
+            Path repoDir,
+            Map<String, String> submoduleBranches
     ) {
         if (!Files.isDirectory(repoDir.resolve(".git"))) {
-            return cloneRepository(gitUrl, gitBranch, initSubmodules, credential, managedProjectRoot, repoDir);
+            return cloneRepository(gitUrl, gitBranch, initSubmodules, credential, managedProjectRoot, repoDir, submoduleBranches);
         }
 
         URI parentUri = GitUrlValidator.validateHttpGitUrl(gitUrl);
@@ -89,7 +93,7 @@ public class GitRepositoryService {
             CredentialsProvider winningCreds = executePullWithAuthFallback(gitBranch, candidates, repoDir);
 
             if (initSubmodules) {
-                return submoduleInitializer.syncAndUpdateSubmodules(repoDir, parentUri, winningCreds, secrets);
+                return submoduleInitializer.syncAndUpdateSubmodules(repoDir, parentUri, winningCreds, submoduleBranches, secrets);
             }
             return SubmoduleSyncReport.empty();
         } catch (SubmoduleSecurityException secEx) {
@@ -226,7 +230,7 @@ public class GitRepositoryService {
         try (Git git = Git.open(repoDir.toFile())) {
             if (gitBranch != null && !gitBranch.isBlank()) {
                 String desiredBranch = gitBranch.trim();
-                var fetchCmd = git.fetch().setTimeout(TIMEOUT_SECONDS);
+                var fetchCmd = git.fetch().setTimeout(TIMEOUT_SECONDS).setRecurseSubmodules(FetchRecurseSubmodulesMode.NO);
                 if (creds != null) {
                     fetchCmd.setCredentialsProvider(creds);
                 }
@@ -248,7 +252,7 @@ public class GitRepositoryService {
                 }
             }
 
-            PullCommand pull = git.pull().setTimeout(TIMEOUT_SECONDS);
+            PullCommand pull = git.pull().setTimeout(TIMEOUT_SECONDS).setRecurseSubmodules(FetchRecurseSubmodulesMode.NO);
             if (creds != null) {
                 pull.setCredentialsProvider(creds);
             }
