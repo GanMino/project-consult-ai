@@ -1,5 +1,6 @@
 package com.consultai.project;
 
+import com.consultai.auth.AuthenticatedUser;
 import com.consultai.auth.JwtService;
 import com.consultai.auth.SysUser;
 import com.consultai.auth.UserRepository;
@@ -71,7 +72,7 @@ class ProjectControllersTest {
                 .andExpect(status().isForbidden());
 
         UUID projectId = UUID.randomUUID();
-        when(projectService.listReadyUserProjects("USER")).thenReturn(List.of(
+        when(projectService.listReadyUserProjects(any(AuthenticatedUser.class))).thenReturn(List.of(
                 new UserProjectDto(
                         projectId, "Demo App", "Java service", "READY", false,
                         OffsetDateTime.now(ZoneOffset.UTC),

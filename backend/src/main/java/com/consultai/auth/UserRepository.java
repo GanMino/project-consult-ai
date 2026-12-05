@@ -24,7 +24,7 @@ public class UserRepository {
 
     public Optional<SysUser> findById(UUID id) {
         return jdbcClient.sql("""
-                        SELECT id, username, password_hash, role, status, token_version, created_at
+                        SELECT id, username, password_hash, role, status, token_version, created_at, daily_ask_limit
                         FROM sys_user
                         WHERE id = ?
                         """)
@@ -35,7 +35,7 @@ public class UserRepository {
 
     public Optional<SysUser> findByUsername(String username) {
         return jdbcClient.sql("""
-                        SELECT id, username, password_hash, role, status, token_version, created_at
+                        SELECT id, username, password_hash, role, status, token_version, created_at, daily_ask_limit
                         FROM sys_user
                         WHERE username = ?
                         """)
@@ -46,7 +46,7 @@ public class UserRepository {
 
     public List<SysUser> findAll() {
         return jdbcClient.sql("""
-                        SELECT id, username, password_hash, role, status, token_version, created_at
+                        SELECT id, username, password_hash, role, status, token_version, created_at, daily_ask_limit
                         FROM sys_user
                         ORDER BY created_at DESC
                         """)
@@ -56,8 +56,8 @@ public class UserRepository {
 
     public void insert(SysUser user) {
         jdbcClient.sql("""
-                        INSERT INTO sys_user (id, username, password_hash, role, status, token_version, created_at)
-                        VALUES (?, ?, ?, ?, ?, ?, ?)
+                        INSERT INTO sys_user (id, username, password_hash, role, status, token_version, created_at, daily_ask_limit)
+                        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
                         """)
                 .param(user.id())
                 .param(user.username())
@@ -66,6 +66,7 @@ public class UserRepository {
                 .param(user.status())
                 .param(user.tokenVersion())
                 .param(user.createdAt())
+                .param(user.dailyAskLimit())
                 .update();
     }
 
@@ -90,6 +91,13 @@ public class UserRepository {
                 .update();
     }
 
+    public int updateDailyAskLimit(UUID id, Integer dailyAskLimit) {
+        return jdbcClient.sql("UPDATE sys_user SET daily_ask_limit = ? WHERE id = ?")
+                .param(dailyAskLimit)
+                .param(id)
+                .update();
+    }
+
     public long countActiveAdmins() {
         return jdbcClient.sql("""
                         SELECT COUNT(*)
@@ -108,7 +116,8 @@ public class UserRepository {
                 rs.getString("role"),
                 rs.getString("status"),
                 rs.getInt("token_version"),
-                rs.getObject("created_at", OffsetDateTime.class)
+                rs.getObject("created_at", OffsetDateTime.class),
+                rs.getObject("daily_ask_limit", Integer.class)
         );
     }
 }

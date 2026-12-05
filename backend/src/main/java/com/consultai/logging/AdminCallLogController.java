@@ -43,6 +43,24 @@ public class AdminCallLogController {
         ));
     }
 
+    @GetMapping("/stats")
+    public CallLogStatsDto stats(
+            @RequestParam(value = "userId", required = false) UUID userId,
+            @RequestParam(value = "projectId", required = false) UUID projectId,
+            @RequestParam(value = "configId", required = false) UUID configId,
+            @RequestParam(value = "modelName", required = false) String modelName,
+            @RequestParam(value = "callType", required = false) String callType,
+            @RequestParam(value = "status", required = false) String status,
+            @RequestParam(value = "from", required = false)
+            @DateTimeFormat(iso = DateTimeFormat.ISO.DATE_TIME) OffsetDateTime from,
+            @RequestParam(value = "to", required = false)
+            @DateTimeFormat(iso = DateTimeFormat.ISO.DATE_TIME) OffsetDateTime to
+    ) {
+        return callLogService.stats(new CallLogFilter(
+                userId, projectId, configId, modelName, callType, status, from, to, 0, 20
+        ));
+    }
+
     @GetMapping("/{id}")
     public CallLogDto getById(@PathVariable UUID id) {
         return callLogService.getById(id);

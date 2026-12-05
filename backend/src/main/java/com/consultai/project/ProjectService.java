@@ -1,5 +1,6 @@
 package com.consultai.project;
 
+import com.consultai.auth.AuthenticatedUser;
 import com.consultai.common.AppException;
 import com.consultai.config.AppProperties;
 import com.consultai.crypto.SecretCryptoService;
@@ -10,12 +11,19 @@ import org.eclipse.jgit.lib.Repository;
 import org.springframework.stereotype.Service;
 import org.springframework.web.multipart.MultipartFile;
 
+import javax.crypto.Mac;
+import javax.crypto.spec.SecretKeySpec;
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.security.MessageDigest;
+import java.security.SecureRandom;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
 import java.util.HashMap;
+import java.util.HexFormat;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -32,6 +40,7 @@ public class ProjectService {
     private static final int MAX_QUICK_PROMPTS = 8;
     private static final int MAX_QUICK_PROMPT_TITLE_CHARS = 40;
     private static final int MAX_QUICK_PROMPT_BODY_CHARS = 2_000;
+    private static final SecureRandom SECURE_RANDOM = new SecureRandom();
 
     private final ProjectRepository projectRepository;
     private final ProjectPathSandbox sandbox;
@@ -67,13 +76,25 @@ public class ProjectService {
     }
 
     public List<AdminProjectDto> listAdminProjects() {
+        Map<UUID, List<UUID>> membersByProject = projectRepository.findAllProjectMembers();
         return projectRepository.findAllActive().stream()
-                .map(ProjectEntity::toAdminDto)
+                .map(project -> project.toAdminDto(membersByProject.getOrDefault(project.id(), List.of())))
                 .toList();
     }
 
     public AdminProjectDto getAdminProject(UUID id) {
-        return requireActiveProject(id).toAdminDto();
+        ProjectEntity project = requireActiveProject(id);
+        return project.toAdminDto(projectRepository.findMemberUserIds(id));
+    }
+
+    public List<UserProjectDto> listReadyUserProjects(AuthenticatedUser user) {
+        String userRole = user != null && user.role() != null ? user.role() : "USER";
+        List<ProjectEntity> projects = (user != null && "ADMIN".equalsIgnoreCase(userRole))
+                ? projectRepository.findReadyForUsers()
+                : projectRepository.findReadyForUser(user != null ? user.id() : null);
+        return projects.stream()
+                .map(project -> project.toUserDto(userRole))
+                .toList();
     }
 
     public List<UserProjectDto> listReadyUserProjects(String userRole) {
@@ -96,6 +117,8 @@ public class ProjectService {
         String citationVisibility = normalizeCitationVisibility(req.citationVisibility(), ProjectEntity.CITATION_ADMIN_ONLY);
         String knowledgeNotes = normalizeKnowledgeNotes(req.knowledgeNotes());
         List<QuickPromptItem> quickPrompts = normalizeQuickPrompts(req.quickPrompts(), List.of());
+        String accessScope = normalizeAccessScope(req.accessScope(), ProjectEntity.ACCESS_ALL);
+        List<UUID> memberIds = normalizeMemberIds(req.memberUserIds());
 
         Path resolvedDir = sandbox.resolveHostSubDirectory(effectiveHostDirRoot(), req.subPath());
         OffsetDateTime now = OffsetDateTime.now(ZoneOffset.UTC);
@@ -124,11 +147,16 @@ public class ProjectService {
                 req.agentMaxIterations(),
                 Map.of(),
                 knowledgeNotes,
-                quickPrompts
+                quickPrompts,
+                accessScope,
+                null
         );
         projectRepository.insert(entity);
+        if (!memberIds.isEmpty()) {
+            projectRepository.replaceMembers(id, memberIds);
+        }
         asyncWorker.runOverviewAsync(id, resolvedDir, null);
-        return entity.toAdminDto();
+        return entity.toAdminDto(memberIds);
     }
 
     public AdminProjectDto createGitProject(CreateGitProjectRequest req) {
@@ -140,6 +168,8 @@ public class ProjectService {
         String citationVisibility = normalizeCitationVisibility(req.citationVisibility(), ProjectEntity.CITATION_ADMIN_ONLY);
         String knowledgeNotes = normalizeKnowledgeNotes(req.knowledgeNotes());
         List<QuickPromptItem> quickPrompts = normalizeQuickPrompts(req.quickPrompts(), List.of());
+        String accessScope = normalizeAccessScope(req.accessScope(), ProjectEntity.ACCESS_ALL);
+        List<UUID> memberIds = normalizeMemberIds(req.memberUserIds());
 
         Map<String, String> branches = normalizeSubmoduleBranches(req.submoduleBranches());
         boolean initSubmodules = req.initSubmodules() == null || req.initSubmodules();
@@ -175,9 +205,14 @@ public class ProjectService {
                 req.agentMaxIterations(),
                 branches,
                 knowledgeNotes,
-                quickPrompts
+                quickPrompts,
+                accessScope,
+                null
         );
         projectRepository.insert(entity);
+        if (!memberIds.isEmpty()) {
+            projectRepository.replaceMembers(id, memberIds);
+        }
         asyncWorker.runGitCloneAsync(
                 id,
                 entity.sourceRef(),
@@ -188,7 +223,7 @@ public class ProjectService {
                 repoDir,
                 branches
         );
-        return entity.toAdminDto();
+        return entity.toAdminDto(memberIds);
     }
 
     public AdminProjectDto createZipProject(
@@ -271,6 +306,7 @@ public class ProjectService {
         String nextVisibility = normalizeCitationVisibility(req.citationVisibility(), existing.citationVisibility());
         String nextKnowledge = normalizeKnowledgeNotes(req.knowledgeNotes());
         List<QuickPromptItem> nextQuickPrompts = normalizeQuickPrompts(req.quickPrompts(), existing.quickPrompts());
+        String nextAccessScope = normalizeAccessScope(req.accessScope(), existing.accessScope());
 
         Map<String, String> nextSubmoduleBranches = req.submoduleBranches() == null
                 ? existing.submoduleBranches() : normalizeSubmoduleBranches(req.submoduleBranches());
@@ -309,9 +345,13 @@ public class ProjectService {
                 req.agentMaxIterations(),
                 nextSubmoduleBranches,
                 nextKnowledge,
-                nextQuickPrompts
+                nextQuickPrompts,
+                nextAccessScope
         );
-        return requireActiveProject(id).toAdminDto();
+        if (req.memberUserIds() != null) {
+            projectRepository.replaceMembers(id, normalizeMemberIds(req.memberUserIds()));
+        }
+        return getAdminProject(id);
     }
 
     public AdminProjectDto refreshProject(UUID id) {
@@ -393,6 +433,48 @@ public class ProjectService {
 
         asyncWorker.runOverviewAsync(id, newVersionDir, null);
         return requireActiveProject(id).toAdminDto();
+    }
+
+    public WebhookSecretResponse rotateOrClearWebhookSecret(UUID id, boolean clear) {
+        ProjectEntity existing = requireActiveProject(id);
+        if (!"GIT".equals(existing.sourceType())) {
+            throw AppException.badRequest("WEBHOOK_GIT_ONLY", "仅 Git 类型工程支持配置 Webhook 自动同步");
+        }
+        String webhookPath = "/api/webhooks/projects/" + id + "/refresh";
+        if (clear) {
+            projectRepository.updateWebhookSecret(id, null);
+            return new WebhookSecretResponse(id, false, null, webhookPath);
+        }
+        byte[] randomBytes = new byte[32];
+        SECURE_RANDOM.nextBytes(randomBytes);
+        String plainSecret = HexFormat.of().formatHex(randomBytes);
+        byte[] encrypted = cryptoService.encrypt(plainSecret);
+        projectRepository.updateWebhookSecret(id, encrypted);
+        return new WebhookSecretResponse(id, true, plainSecret, webhookPath);
+    }
+
+    public Map<String, String> triggerWebhookRefresh(
+            UUID id,
+            byte[] rawBody,
+            String tokenHeader,
+            String gogsSignature,
+            String hubSignature256
+    ) {
+        ProjectEntity existing = requireActiveProject(id);
+        if (!"GIT".equals(existing.sourceType())
+                || existing.webhookSecretEnc() == null
+                || existing.webhookSecretEnc().length == 0) {
+            throw AppException.forbidden("WEBHOOK_NOT_ENABLED", "该工程未启用 Webhook 自动同步");
+        }
+        String secret = cryptoService.decrypt(existing.webhookSecretEnc());
+        if (!verifyWebhookAuth(secret, rawBody, tokenHeader, gogsSignature, hubSignature256)) {
+            throw AppException.unauthorized("INVALID_WEBHOOK_SIGNATURE", "Webhook 签名或令牌校验失败");
+        }
+        if ("PREPARING".equals(existing.status())) {
+            return Map.of("status", "already_preparing", "projectId", id.toString());
+        }
+        refreshProject(id);
+        return Map.of("status", "accepted", "projectId", id.toString());
     }
 
     public void softDelete(UUID id) {
@@ -545,6 +627,79 @@ public class ProjectService {
             return normalized;
         }
         throw AppException.badRequest("INVALID_CITATION_VISIBILITY", "代码位置可见性仅支持 ADMIN_ONLY 或 ALL");
+    }
+
+    private String normalizeAccessScope(String raw, String fallback) {
+        if (raw == null || raw.isBlank()) {
+            return fallback != null && !fallback.isBlank() ? fallback : ProjectEntity.ACCESS_ALL;
+        }
+        String normalized = raw.trim().toUpperCase();
+        if (ProjectEntity.ACCESS_ALL.equals(normalized) || ProjectEntity.ACCESS_MEMBERS.equals(normalized)) {
+            return normalized;
+        }
+        throw AppException.badRequest("INVALID_ACCESS_SCOPE", "工程可见范围仅支持 ALL 或 MEMBERS");
+    }
+
+    private List<UUID> normalizeMemberIds(List<UUID> raw) {
+        if (raw == null || raw.isEmpty()) {
+            return List.of();
+        }
+        LinkedHashSet<UUID> unique = new LinkedHashSet<>();
+        for (UUID id : raw) {
+            if (id != null) {
+                unique.add(id);
+            }
+        }
+        return List.copyOf(unique);
+    }
+
+    private boolean verifyWebhookAuth(
+            String secret,
+            byte[] rawBody,
+            String tokenHeader,
+            String gogsSignature,
+            String hubSignature256
+    ) {
+        if (secret == null || secret.isEmpty()) {
+            return false;
+        }
+        if (tokenHeader != null && !tokenHeader.isBlank() && constantTimeEquals(secret, tokenHeader.trim())) {
+            return true;
+        }
+        byte[] payload = rawBody != null ? rawBody : new byte[0];
+        String expectedHex = hmacSha256Hex(secret, payload);
+        if (gogsSignature != null && !gogsSignature.isBlank()) {
+            String candidate = gogsSignature.trim();
+            if (candidate.startsWith("sha256=")) {
+                candidate = candidate.substring("sha256=".length());
+            }
+            if (constantTimeEquals(expectedHex, candidate.toLowerCase(java.util.Locale.ROOT))) {
+                return true;
+            }
+        }
+        if (hubSignature256 != null && !hubSignature256.isBlank()) {
+            if (constantTimeEquals("sha256=" + expectedHex, hubSignature256.trim().toLowerCase(java.util.Locale.ROOT))) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static boolean constantTimeEquals(String expected, String actual) {
+        return MessageDigest.isEqual(
+                expected.getBytes(StandardCharsets.UTF_8),
+                actual.getBytes(StandardCharsets.UTF_8)
+        );
+    }
+
+    private static String hmacSha256Hex(String secret, byte[] payload) {
+        try {
+            Mac mac = Mac.getInstance("HmacSHA256");
+            mac.init(new SecretKeySpec(secret.getBytes(StandardCharsets.UTF_8), "HmacSHA256"));
+            return HexFormat.of().formatHex(mac.doFinal(payload));
+        } catch (Exception ex) {
+            throw new IllegalStateException("计算 Webhook HMAC 签名失败", ex);
+        }
     }
 
     private void ensureUniqueActiveName(String name, UUID excludeId) {

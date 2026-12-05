@@ -40,8 +40,24 @@ export interface CallLogQuery {
   size?: number;
 }
 
+export interface CallLogStats {
+  totalCalls: number;
+  successCalls: number;
+  truncatedCalls: number;
+  failedCalls: number;
+  successRate: number;
+  totalPromptTokens: number;
+  totalCompletionTokens: number;
+  avgLatencyMs: number;
+}
+
 export async function listCallLogsApi(query: CallLogQuery): Promise<CallLogPage> {
   const { data } = await http.get<CallLogPage>('/admin/call-logs', { params: query });
+  return data;
+}
+
+export async function getCallLogStatsApi(query: Omit<CallLogQuery, 'page' | 'size'>): Promise<CallLogStats> {
+  const { data } = await http.get<CallLogStats>('/admin/call-logs/stats', { params: query });
   return data;
 }
 

@@ -32,7 +32,7 @@
           </template>
         </el-table-column>
 
-        <el-table-column prop="status" label="状态" width="120">
+        <el-table-column prop="status" label="状态" width="110">
           <template #default="{ row }">
             <span :class="['sk-badge', row.status === 'ACTIVE' ? 'is-ok' : 'is-danger']">
               {{ row.status === 'ACTIVE' ? '启用' : '已禁用' }}
@@ -40,13 +40,21 @@
           </template>
         </el-table-column>
 
-        <el-table-column prop="createdAt" label="创建时间" min-width="180">
+        <el-table-column label="每日提问配额" width="135">
+          <template #default="{ row }">
+            <span :class="['sk-badge', row.dailyAskLimit ? 'is-running' : 'is-muted']">
+              {{ row.dailyAskLimit ? `${row.dailyAskLimit} 次/日` : '不限' }}
+            </span>
+          </template>
+        </el-table-column>
+
+        <el-table-column prop="createdAt" label="创建时间" min-width="175">
           <template #default="{ row }">
             <span class="tabular-nums">{{ formatTime(row.createdAt) }}</span>
           </template>
         </el-table-column>
 
-        <el-table-column label="操作" width="210" fixed="right">
+        <el-table-column label="操作" width="265" fixed="right">
           <template #default="{ row }">
             <el-button
               size="small"
@@ -57,6 +65,7 @@
             >
               {{ row.status === 'ACTIVE' ? '禁用' : '启用' }}
             </el-button>
+            <el-button size="small" @click="openQuota(row)">配额</el-button>
             <el-button size="small" @click="openResetPassword(row)">重置密码</el-button>
           </template>
         </el-table-column>
@@ -82,11 +91,48 @@
             <el-option label="管理员 (ADMIN)" value="ADMIN" />
           </el-select>
         </el-form-item>
+        <el-form-item label="每日提问上限（可选，留空不限）">
+          <el-input-number
+            v-model="createForm.dailyAskLimit"
+            :min="1"
+            :max="100000"
+            :precision="0"
+            :controls="false"
+            :value-on-clear="null"
+            placeholder="留空表示不限"
+            style="width: 100%"
+          />
+        </el-form-item>
         <p v-if="createError" class="form-error">{{ createError }}</p>
       </el-form>
       <template #footer>
         <el-button @click="createVisible = false">取消</el-button>
         <el-button type="primary" :loading="saving" @click="submitCreate">创建</el-button>
+      </template>
+    </el-dialog>
+
+    <el-dialog v-model="quotaVisible" :title="`调整提问配额 · ${quotaTarget?.username ?? ''}`" width="400px">
+      <el-form label-position="top" @submit.prevent="submitQuota">
+        <el-form-item label="每日提问次数上限（UTC 自然日，留空表示不限）">
+          <div class="quota-row">
+            <el-input-number
+              v-model="quotaVal"
+              :min="1"
+              :max="100000"
+              :precision="0"
+              :controls="false"
+              :value-on-clear="null"
+              placeholder="留空不限"
+              style="flex: 1"
+            />
+            <el-button @click="quotaVal = null">不限（清空）</el-button>
+          </div>
+        </el-form-item>
+        <p v-if="quotaError" class="form-error">{{ quotaError }}</p>
+      </el-form>
+      <template #footer>
+        <el-button @click="quotaVisible = false">取消</el-button>
+        <el-button type="primary" :loading="saving" @click="submitQuota">保存配额</el-button>
       </template>
     </el-dialog>
 
@@ -119,6 +165,7 @@ import {
   createUserApi,
   listUsersApi,
   resetUserPasswordApi,
+  updateUserQuotaApi,
   updateUserStatusApi
 } from '@/api/users';
 import { useAuthStore } from '@/stores/auth';
@@ -131,11 +178,17 @@ const saving = ref(false);
 
 const createVisible = ref(false);
 const createError = ref('');
-const createForm = reactive<{ username: string; password: string; role: UserRole }>({
+const createForm = reactive<{ username: string; password: string; role: UserRole; dailyAskLimit: number | null }>({
   username: '',
   password: '',
-  role: 'USER'
+  role: 'USER',
+  dailyAskLimit: null
 });
+
+const quotaVisible = ref(false);
+const quotaError = ref('');
+const quotaTarget = ref<UserProfile | null>(null);
+const quotaVal = ref<number | null>(null);
 
 const resetVisible = ref(false);
 const resetError = ref('');
@@ -161,6 +214,7 @@ function openCreate(): void {
   createForm.username = '';
   createForm.password = '';
   createForm.role = 'USER';
+  createForm.dailyAskLimit = null;
   createError.value = '';
   createVisible.value = true;
 }
@@ -176,7 +230,8 @@ async function submitCreate(event?: MouseEvent): Promise<void> {
     await createUserApi({
       username: createForm.username.trim(),
       password: createForm.password,
-      role: createForm.role
+      role: createForm.role,
+      dailyAskLimit: createForm.dailyAskLimit ?? null
     });
     if (event?.currentTarget instanceof HTMLElement) {
       sakugaFx.kiraAt(event.currentTarget);
@@ -212,6 +267,29 @@ async function handleToggleStatus(row: UserProfile): Promise<void> {
     if (err !== 'cancel' && err !== 'close') {
       ElMessage.error(extractErrorMessage(err, `${actionLabel}失败`));
     }
+  }
+}
+
+function openQuota(row: UserProfile): void {
+  quotaTarget.value = row;
+  quotaVal.value = row.dailyAskLimit ?? null;
+  quotaError.value = '';
+  quotaVisible.value = true;
+}
+
+async function submitQuota(): Promise<void> {
+  if (!quotaTarget.value) return;
+  quotaError.value = '';
+  saving.value = true;
+  try {
+    await updateUserQuotaApi(quotaTarget.value.id, quotaVal.value ?? null);
+    ElMessage.success(`已更新 ${quotaTarget.value.username} 的每日提问配额`);
+    quotaVisible.value = false;
+    await loadUsers();
+  } catch (err) {
+    quotaError.value = extractErrorMessage(err, '更新配额失败');
+  } finally {
+    saving.value = false;
   }
 }
 
@@ -275,6 +353,13 @@ onMounted(loadUsers);
 
 .self-tag {
   margin-left: 8px;
+}
+
+.quota-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
 }
 
 .empty-state {

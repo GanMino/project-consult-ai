@@ -32,8 +32,42 @@ public record ProjectEntity(
         Integer agentMaxIterations,
         Map<String, String> submoduleBranches,
         String knowledgeNotes,
-        List<QuickPromptItem> quickPrompts
+        List<QuickPromptItem> quickPrompts,
+        String accessScope,
+        byte[] webhookSecretEnc
 ) {
+    public ProjectEntity(
+            UUID id,
+            String name,
+            String description,
+            String sourceType,
+            String sourceRef,
+            String gitBranch,
+            boolean initSubmodules,
+            String rootPath,
+            byte[] gitCredentialEnc,
+            String status,
+            String errorMessage,
+            String overviewStatus,
+            String overviewText,
+            String overviewError,
+            UUID llmConfigId,
+            String systemPrompt,
+            String citationVisibility,
+            OffsetDateTime deletedAt,
+            OffsetDateTime createdAt,
+            OffsetDateTime updatedAt,
+            Integer agentMaxIterations,
+            Map<String, String> submoduleBranches,
+            String knowledgeNotes,
+            List<QuickPromptItem> quickPrompts
+    ) {
+        this(id, name, description, sourceType, sourceRef, gitBranch, initSubmodules, rootPath, gitCredentialEnc,
+                status, errorMessage, overviewStatus, overviewText, overviewError, llmConfigId, systemPrompt,
+                citationVisibility, deletedAt, createdAt, updatedAt, agentMaxIterations, submoduleBranches,
+                knowledgeNotes, quickPrompts, ACCESS_ALL, null);
+    }
+
     public ProjectEntity(
             UUID id,
             String name,
@@ -65,6 +99,8 @@ public record ProjectEntity(
     }
     public static final String CITATION_ADMIN_ONLY = "ADMIN_ONLY";
     public static final String CITATION_ALL = "ALL";
+    public static final String ACCESS_ALL = "ALL";
+    public static final String ACCESS_MEMBERS = "MEMBERS";
 
     public static boolean allowsCodeLocations(String citationVisibility, String userRole) {
         return "ADMIN".equalsIgnoreCase(userRole) || CITATION_ALL.equalsIgnoreCase(citationVisibility);
@@ -83,6 +119,10 @@ public record ProjectEntity(
     }
 
     public AdminProjectDto toAdminDto() {
+        return toAdminDto(List.of());
+    }
+
+    public AdminProjectDto toAdminDto(List<UUID> memberUserIds) {
         return new AdminProjectDto(
                 id,
                 name,
@@ -105,7 +145,10 @@ public record ProjectEntity(
                 agentMaxIterations,
                 submoduleBranches,
                 knowledgeNotes,
-                quickPrompts != null ? quickPrompts : List.of()
+                quickPrompts != null ? quickPrompts : List.of(),
+                accessScope != null ? accessScope : ACCESS_ALL,
+                memberUserIds != null ? List.copyOf(memberUserIds) : List.of(),
+                webhookSecretEnc != null && webhookSecretEnc.length > 0
         );
     }
 

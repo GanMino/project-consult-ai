@@ -1,6 +1,8 @@
 package com.consultai.consult;
 
 import com.consultai.auth.AuthenticatedUser;
+import com.consultai.auth.SysUser;
+import com.consultai.auth.UserRepository;
 import com.consultai.common.AppException;
 import com.consultai.crypto.SecretCryptoService;
 import com.consultai.crypto.SecretSanitizer;
@@ -12,7 +14,9 @@ import com.consultai.project.ProjectRepository;
 import dev.langchain4j.model.chat.StreamingChatModel;
 import jakarta.annotation.PreDestroy;
 import jakarta.servlet.http.HttpServletResponse;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Qualifier;
+import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.stereotype.Service;
 import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
@@ -73,6 +77,7 @@ public class ConsultService {
     private final ConsultAgentEngine agentEngine;
     private final CodeToolExecutor toolExecutor;
     private final Executor consultStreamExecutor;
+    private final UserRepository userRepository;
 
     private final ConcurrentHashMap<UUID, ActiveStream> activeStreams = new ConcurrentHashMap<>();
     private final ScheduledExecutorService heartbeatScheduler = Executors.newSingleThreadScheduledExecutor(r -> {
@@ -92,6 +97,23 @@ public class ConsultService {
             CodeToolExecutor toolExecutor,
             @Qualifier("consultStreamExecutor") Executor consultStreamExecutor
     ) {
+        this(conversationRepository, messageRepository, projectRepository, llmConfigService,
+                cryptoService, chatModelFactory, agentEngine, toolExecutor, consultStreamExecutor, null);
+    }
+
+    @Autowired
+    public ConsultService(
+            ConversationRepository conversationRepository,
+            MessageRepository messageRepository,
+            ProjectRepository projectRepository,
+            LlmConfigService llmConfigService,
+            SecretCryptoService cryptoService,
+            ChatModelFactory chatModelFactory,
+            ConsultAgentEngine agentEngine,
+            CodeToolExecutor toolExecutor,
+            @Qualifier("consultStreamExecutor") Executor consultStreamExecutor,
+            UserRepository userRepository
+    ) {
         this.conversationRepository = conversationRepository;
         this.messageRepository = messageRepository;
         this.projectRepository = projectRepository;
@@ -101,6 +123,7 @@ public class ConsultService {
         this.agentEngine = agentEngine;
         this.toolExecutor = toolExecutor;
         this.consultStreamExecutor = consultStreamExecutor;
+        this.userRepository = userRepository;
     }
 
     @PreDestroy
@@ -117,6 +140,7 @@ public class ConsultService {
 
     public ConversationDto createConversation(AuthenticatedUser user, CreateConversationRequest request) {
         ProjectEntity project = requireReadyActiveProject(request.projectId());
+        requireProjectAccess(project, user);
         String title = (request.title() != null && !request.title().isBlank())
                 ? request.title().trim()
                 : DEFAULT_TITLE;
@@ -189,6 +213,13 @@ public class ConsultService {
         return Map.of("status", config.visionStatus(), "reasoningLevels", ChatModelFactory.reasoningLevels(config));
     }
 
+    public Map<String, Object> projectCapabilities(AuthenticatedUser user, UUID projectId) {
+        ProjectEntity project = requireReadyActiveProject(projectId);
+        requireProjectAccess(project, user);
+        var config = llmConfigService.resolveActiveConfigForProject(project.llmConfigId());
+        return Map.of("status", config.visionStatus(), "reasoningLevels", ChatModelFactory.reasoningLevels(config));
+    }
+
     public ProjectFileViewDto readProjectFile(
             AuthenticatedUser user,
             UUID projectId,
@@ -197,6 +228,7 @@ public class ConsultService {
             Integer endLine
     ) {
         ProjectEntity project = requireReadyActiveProject(projectId);
+        requireProjectAccess(project, user);
         if (!project.allowsCodeLocationsFor(roleOf(user))) {
             throw AppException.forbidden("CODE_LOCATION_FORBIDDEN", "当前工程仅允许管理员查看代码位置");
         }
@@ -254,6 +286,9 @@ public class ConsultService {
         List<ProjectEntity> scope = new java.util.ArrayList<>();
         scope.add(project);
         for (UUID id : related) scope.add(requireReadyActiveProject(id));
+        for (ProjectEntity member : scope) {
+            requireProjectAccess(member, user);
+        }
         if (!related.isEmpty()) {
             for (ProjectEntity member : scope) {
                 if (member.rootPath() == null || !java.nio.file.Files.isDirectory(Path.of(member.rootPath())))
@@ -264,6 +299,16 @@ public class ConsultService {
 
         if (rawQuestion == null || rawQuestion.isBlank()) {
             throw AppException.badRequest("EMPTY_QUESTION", "提问内容不能为空");
+        }
+        if (resumeId == null && userRepository != null) {
+            Integer dailyLimit = userRepository.findById(userId).map(SysUser::dailyAskLimit).orElse(null);
+            if (dailyLimit != null && dailyLimit > 0 && messageRepository.countTodayUserQuestions(userId) >= dailyLimit) {
+                throw new AppException(
+                        HttpStatus.TOO_MANY_REQUESTS,
+                        "DAILY_QUOTA_EXCEEDED",
+                        "今日提问次数已达上限（" + dailyLimit + " 次），请明天再试或联系管理员调整配额"
+                );
+            }
         }
         String question = rawQuestion.trim();
         var input = attachments == null || attachments.isEmpty() ? null : ChatAttachment.message(question, attachments);
@@ -513,6 +558,18 @@ public class ConsultService {
         if (scope.size() == 1) return versions.get(scope.getFirst().id());
         return scope.stream().map(p -> p.name() + " · " + java.util.Objects.toString(versions.get(p.id()), "版本未能核实"))
                 .collect(java.util.stream.Collectors.joining(" ｜ "));
+    }
+
+    private void requireProjectAccess(ProjectEntity project, AuthenticatedUser user) {
+        if ("ADMIN".equalsIgnoreCase(roleOf(user))) {
+            return;
+        }
+        if (project.accessScope() == null || ProjectEntity.ACCESS_ALL.equalsIgnoreCase(project.accessScope())) {
+            return;
+        }
+        if (user == null || user.id() == null || !projectRepository.isMember(project.id(), user.id())) {
+            throw AppException.forbidden("PROJECT_ACCESS_DENIED", "当前账号无权访问该工程：" + project.name());
+        }
     }
 
     private ProjectEntity requireReadyActiveProject(UUID projectId) {

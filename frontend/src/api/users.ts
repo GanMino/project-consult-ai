@@ -5,6 +5,7 @@ export interface CreateUserPayload {
   username: string;
   password: string;
   role: UserRole;
+  dailyAskLimit?: number | null;
 }
 
 export async function listUsersApi(): Promise<UserProfile[]> {
@@ -19,6 +20,11 @@ export async function createUserApi(payload: CreateUserPayload): Promise<UserPro
 
 export async function updateUserStatusApi(id: string, status: UserStatus): Promise<UserProfile> {
   const { data } = await http.patch<UserProfile>(`/admin/users/${id}/status`, { status });
+  return data;
+}
+
+export async function updateUserQuotaApi(id: string, dailyAskLimit: number | null): Promise<UserProfile> {
+  const { data } = await http.patch<UserProfile>(`/admin/users/${id}/quota`, { dailyAskLimit });
   return data;
 }
 

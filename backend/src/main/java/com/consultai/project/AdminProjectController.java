@@ -88,6 +88,14 @@ public class AdminProjectController {
         return projectService.refreshProject(id);
     }
 
+    @PostMapping("/{id}/webhook-secret")
+    public WebhookSecretResponse manageWebhookSecret(
+            @PathVariable UUID id,
+            @RequestParam(value = "clear", defaultValue = "false") boolean clear
+    ) {
+        return projectService.rotateOrClearWebhookSecret(id, clear);
+    }
+
     @PostMapping(value = "/{id}/refresh-zip", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
     public AdminProjectDto refreshZip(
             @PathVariable UUID id,

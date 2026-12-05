@@ -19,6 +19,14 @@ public class CallLogService {
     }
 
     public PageResponse<CallLogDto> search(CallLogFilter raw) {
+        return repository.search(normalizeFilter(raw));
+    }
+
+    public CallLogStatsDto stats(CallLogFilter raw) {
+        return repository.stats(normalizeFilter(raw));
+    }
+
+    private CallLogFilter normalizeFilter(CallLogFilter raw) {
         if (raw.from() != null && raw.to() != null && raw.from().isAfter(raw.to())) {
             throw AppException.badRequest("INVALID_TIME_RANGE", "开始时间不能晚于结束时间");
         }
@@ -30,7 +38,7 @@ public class CallLogService {
                 ? raw.modelName().trim()
                 : null;
 
-        CallLogFilter normalized = new CallLogFilter(
+        return new CallLogFilter(
                 raw.userId(),
                 raw.projectId(),
                 raw.configId(),
@@ -42,7 +50,6 @@ public class CallLogService {
                 page,
                 size
         );
-        return repository.search(normalized);
     }
 
     public CallLogDto getById(UUID id) {

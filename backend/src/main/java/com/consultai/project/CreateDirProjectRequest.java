@@ -15,8 +15,25 @@ public record CreateDirProjectRequest(
         String citationVisibility,
         @jakarta.validation.constraints.Positive(message = "检索轮数必须为正整数") Integer agentMaxIterations,
         @Size(max = 16000, message = "工程补充知识不能超过 16000 个字符") String knowledgeNotes,
-        List<QuickPromptItem> quickPrompts
+        List<QuickPromptItem> quickPrompts,
+        String accessScope,
+        List<UUID> memberUserIds
 ) {
+    public CreateDirProjectRequest(
+            String name,
+            String description,
+            String subPath,
+            UUID llmConfigId,
+            String systemPrompt,
+            String citationVisibility,
+            Integer agentMaxIterations,
+            String knowledgeNotes,
+            List<QuickPromptItem> quickPrompts
+    ) {
+        this(name, description, subPath, llmConfigId, systemPrompt, citationVisibility, agentMaxIterations,
+                knowledgeNotes, quickPrompts, null, null);
+    }
+
     public CreateDirProjectRequest(
             String name,
             String description,

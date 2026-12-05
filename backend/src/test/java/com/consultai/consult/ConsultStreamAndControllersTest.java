@@ -5,6 +5,7 @@ import com.consultai.auth.JwtService;
 import com.consultai.auth.SysUser;
 import com.consultai.auth.UserRepository;
 import com.consultai.common.AppException;
+import org.springframework.http.HttpStatus;
 import com.consultai.common.GlobalExceptionHandler;
 import com.consultai.config.AppProperties;
 import com.consultai.config.SecurityConfig;
@@ -301,6 +302,85 @@ class ConsultStreamAndControllersTest {
             releaseLatch.countDown();
 
             Mockito.verify(convRepo).updateTitle(convId, "首条提问自动生成标题验证");
+            service.shutdownScheduler();
+        } finally {
+            executor.shutdownNow();
+        }
+    }
+
+    @Test
+    void enforcesMemberProjectRbacAndDailyAskQuota(@TempDir Path repoRoot) throws Exception {
+        Files.writeString(repoRoot.resolve("App.java"), "class App {}");
+
+        ConversationRepository convRepo = mock(ConversationRepository.class);
+        MessageRepository msgRepo = mock(MessageRepository.class);
+        ProjectRepository projRepo = mock(ProjectRepository.class);
+        LlmConfigService llmService = mock(LlmConfigService.class);
+        ChatModelFactory modelFactory = mock(ChatModelFactory.class);
+        ConsultAgentEngine agentEngine = mock(ConsultAgentEngine.class);
+        UserRepository consultUserRepo = mock(UserRepository.class);
+        String keyB64 = Base64.getEncoder().encodeToString("0123456789abcdef0123456789abcdef".getBytes(StandardCharsets.UTF_8));
+        SecretCryptoService crypto = new SecretCryptoService(keyB64);
+
+        var executor = Executors.newSingleThreadExecutor();
+        try {
+            ConsultService service = new ConsultService(
+                    convRepo, msgRepo, projRepo, llmService, crypto, modelFactory,
+                    agentEngine, new CodeToolExecutor(new ProjectPathSandbox(), new ObjectMapper()),
+                    executor, consultUserRepo
+            );
+
+            UUID memberId = UUID.randomUUID();
+            UUID outsiderId = UUID.randomUUID();
+            AuthenticatedUser memberUser = new AuthenticatedUser(memberId, "member", "USER", "ACTIVE", 1);
+            AuthenticatedUser outsiderUser = new AuthenticatedUser(outsiderId, "outsider", "USER", "ACTIVE", 1);
+            AuthenticatedUser adminUser = new AuthenticatedUser(UUID.randomUUID(), "admin", "ADMIN", "ACTIVE", 1);
+
+            UUID restrictedProjectId = UUID.randomUUID();
+            ProjectEntity restrictedProj = new ProjectEntity(
+                    restrictedProjectId, "SecretRepo", null, "ZIP", "secret.zip", null, true,
+                    repoRoot.toString(), null, "READY", null, "READY", "ok", null,
+                    null, null, ProjectEntity.CITATION_ALL,
+                    null, OffsetDateTime.now(ZoneOffset.UTC), OffsetDateTime.now(ZoneOffset.UTC),
+                    null, Map.of(), null, List.of(), ProjectEntity.ACCESS_MEMBERS, null
+            );
+            when(projRepo.findByIdIncludingDeleted(restrictedProjectId)).thenReturn(Optional.of(restrictedProj));
+            when(projRepo.isMember(restrictedProjectId, outsiderId)).thenReturn(false);
+            when(projRepo.isMember(restrictedProjectId, memberId)).thenReturn(true);
+
+            // Non-member USER is denied conversation creation & file preview
+            assertThatThrownBy(() -> service.createConversation(outsiderUser, new CreateConversationRequest(restrictedProjectId, "test")))
+                    .isInstanceOf(AppException.class)
+                    .extracting("status", "code")
+                    .containsExactly(HttpStatus.FORBIDDEN, "PROJECT_ACCESS_DENIED");
+            assertThatThrownBy(() -> service.readProjectFile(outsiderUser, restrictedProjectId, "App.java", 1, 5))
+                    .isInstanceOf(AppException.class)
+                    .extracting("code")
+                    .isEqualTo("PROJECT_ACCESS_DENIED");
+
+            // Authorized member and ADMIN can create conversation / preview file
+            assertThat(service.createConversation(memberUser, new CreateConversationRequest(restrictedProjectId, "ok")).projectId())
+                    .isEqualTo(restrictedProjectId);
+            assertThat(service.readProjectFile(adminUser, restrictedProjectId, "App.java", 1, 5).path())
+                    .isEqualTo("App.java");
+
+            // Daily ask quota enforcement
+            UUID convId = UUID.randomUUID();
+            ConversationEntity conv = new ConversationEntity(
+                    convId, memberId, restrictedProjectId, "SecretRepo", false,
+                    ProjectEntity.CITATION_ALL, "新会话", OffsetDateTime.now(ZoneOffset.UTC)
+            );
+            when(convRepo.findByIdAndUser(convId, memberId)).thenReturn(Optional.of(conv));
+            when(consultUserRepo.findById(memberId)).thenReturn(Optional.of(new SysUser(
+                    memberId, "member", "hash", "USER", "ACTIVE", 1, OffsetDateTime.now(ZoneOffset.UTC), 2
+            )));
+            when(msgRepo.countTodayUserQuestions(memberId)).thenReturn(2L);
+
+            assertThatThrownBy(() -> service.askStream(memberUser, convId, "超出今日配额测试", false, null, null))
+                    .isInstanceOf(AppException.class)
+                    .extracting("status", "code")
+                    .containsExactly(HttpStatus.TOO_MANY_REQUESTS, "DAILY_QUOTA_EXCEEDED");
+
             service.shutdownScheduler();
         } finally {
             executor.shutdownNow();

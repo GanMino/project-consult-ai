@@ -30,6 +30,38 @@ public record AdminProjectDto(
         Integer agentMaxIterations,
         Map<String, String> submoduleBranches,
         String knowledgeNotes,
-        List<QuickPromptItem> quickPrompts
+        List<QuickPromptItem> quickPrompts,
+        String accessScope,
+        List<UUID> memberUserIds,
+        boolean hasWebhookSecret
 ) {
+    public AdminProjectDto(
+            UUID id,
+            String name,
+            String description,
+            String sourceType,
+            String sourceRef,
+            String gitBranch,
+            boolean initSubmodules,
+            boolean hasGitCredential,
+            String status,
+            String errorMessage,
+            String overviewStatus,
+            String overviewText,
+            String overviewError,
+            UUID llmConfigId,
+            String systemPrompt,
+            String citationVisibility,
+            OffsetDateTime createdAt,
+            OffsetDateTime updatedAt,
+            Integer agentMaxIterations,
+            Map<String, String> submoduleBranches,
+            String knowledgeNotes,
+            List<QuickPromptItem> quickPrompts
+    ) {
+        this(id, name, description, sourceType, sourceRef, gitBranch, initSubmodules, hasGitCredential,
+                status, errorMessage, overviewStatus, overviewText, overviewError, llmConfigId, systemPrompt,
+                citationVisibility, createdAt, updatedAt, agentMaxIterations, submoduleBranches, knowledgeNotes,
+                quickPrompts, ProjectEntity.ACCESS_ALL, List.of(), false);
+    }
 }

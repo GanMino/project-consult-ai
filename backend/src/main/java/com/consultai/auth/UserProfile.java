@@ -11,6 +11,10 @@ public record UserProfile(
         String username,
         String role,
         String status,
-        OffsetDateTime createdAt
+        OffsetDateTime createdAt,
+        Integer dailyAskLimit
 ) {
+    public UserProfile(UUID id, String username, String role, String status, OffsetDateTime createdAt) {
+        this(id, username, role, status, createdAt, null);
+    }
 }

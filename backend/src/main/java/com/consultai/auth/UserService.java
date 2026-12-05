@@ -35,6 +35,7 @@ public class UserService {
         if (userRepository.findByUsername(username).isPresent()) {
             throw AppException.conflict("USERNAME_EXISTS", "用户名已存在");
         }
+        Integer dailyAskLimit = normalizeDailyAskLimit(request.dailyAskLimit());
         SysUser user = new SysUser(
                 UUID.randomUUID(),
                 username,
@@ -42,7 +43,8 @@ public class UserService {
                 request.role(),
                 "ACTIVE",
                 1,
-                OffsetDateTime.now(ZoneOffset.UTC)
+                OffsetDateTime.now(ZoneOffset.UTC),
+                dailyAskLimit
         );
         try {
             userRepository.insert(user);
@@ -74,10 +76,33 @@ public class UserService {
                 .toProfile();
     }
 
+    public UserProfile updateQuota(UUID targetUserId, Integer dailyAskLimit) {
+        userRepository.findById(targetUserId)
+                .orElseThrow(() -> AppException.notFound("USER_NOT_FOUND", "用户不存在"));
+        Integer normalized = normalizeDailyAskLimit(dailyAskLimit);
+        userRepository.updateDailyAskLimit(targetUserId, normalized);
+        return userRepository.findById(targetUserId)
+                .orElseThrow(() -> AppException.notFound("USER_NOT_FOUND", "用户不存在"))
+                .toProfile();
+    }
+
     public void resetPassword(UUID targetUserId, String newPassword) {
         SysUser target = userRepository.findById(targetUserId)
                 .orElseThrow(() -> AppException.notFound("USER_NOT_FOUND", "用户不存在"));
         String encoded = passwordEncoder.encode(newPassword);
         userRepository.updatePasswordAndBumpTokenVersion(target.id(), encoded);
+    }
+
+    private Integer normalizeDailyAskLimit(Integer raw) {
+        if (raw == null) {
+            return null;
+        }
+        if (raw < 1 || raw > 100_000) {
+            throw AppException.badRequest(
+                    "INVALID_DAILY_LIMIT",
+                    "每日提问上限须为 1 至 100000 之间的正整数，或留空表示不限"
+            );
+        }
+        return raw;
     }
 }

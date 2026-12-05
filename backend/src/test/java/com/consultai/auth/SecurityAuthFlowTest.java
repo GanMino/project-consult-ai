@@ -33,6 +33,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
         SecurityConfig.class,
         GlobalExceptionHandler.class,
         JwtService.class,
+        LoginRateLimiter.class,
         AuthService.class
 })
 @TestPropertySource(properties = {

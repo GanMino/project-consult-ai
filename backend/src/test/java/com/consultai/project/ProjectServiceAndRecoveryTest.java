@@ -1,5 +1,6 @@
 package com.consultai.project;
 
+import com.consultai.auth.AuthenticatedUser;
 import com.consultai.common.AppException;
 import com.consultai.config.AppProperties;
 import com.consultai.crypto.SecretCryptoService;
@@ -14,6 +15,8 @@ import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.mock.web.MockMultipartFile;
 
+import javax.crypto.Mac;
+import javax.crypto.spec.SecretKeySpec;
 import java.io.ByteArrayOutputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -21,6 +24,7 @@ import java.nio.file.Path;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
 import java.util.Base64;
+import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -194,7 +198,8 @@ class ProjectServiceAndRecoveryTest {
 
         verify(projectRepository).updateMetadata(
                 eq(pid), eq("p3"), eq("desc"), eq(null), eq(true), eq(null), eq(null),
-                eq("新全局约束"), eq("ALL"), eq(50), eq(Map.of()), eq(null), eq(List.of())
+                eq("新全局约束"), eq("ALL"), eq(50), eq(Map.of()), eq(null), eq(List.of()),
+                eq(ProjectEntity.ACCESS_ALL)
         );
     }
 
@@ -246,8 +251,99 @@ class ProjectServiceAndRecoveryTest {
                 eq(pid), eq("pk4"), eq(null), eq(null), eq(true), eq(null), eq(null),
                 eq(null), eq("ALL"), eq(null), eq(Map.of()),
                 eq("核心表：t_job_ticket"),
-                eq(List.of(new QuickPromptItem("PC 转 APP", "如何改写")))
+                eq(List.of(new QuickPromptItem("PC 转 APP", "如何改写"))),
+                eq(ProjectEntity.ACCESS_ALL)
         );
+    }
+
+    @Test
+    void supportsMemberRbacAndWebhookSignatureVerification() throws Exception {
+        Path hostRoot = Files.createDirectories(tempDir.resolve("host-rbac"));
+        Files.createDirectories(hostRoot.resolve("repo-rbac"));
+        properties.setHostProjectsRoot(hostRoot.toString());
+
+        assertThatThrownBy(() -> projectService.createDirProject(
+                new CreateDirProjectRequest("p-bad-scope", null, "repo-rbac", null, null, "ADMIN_ONLY",
+                        null, null, List.of(), "PUBLIC", List.of())
+        )).isInstanceOf(AppException.class)
+                .extracting("code")
+                .isEqualTo("INVALID_ACCESS_SCOPE");
+
+        UUID userId = UUID.randomUUID();
+        AdminProjectDto created = projectService.createDirProject(
+                new CreateDirProjectRequest("p-members", null, "repo-rbac", null, null, "ADMIN_ONLY",
+                        null, null, List.of(), "members", List.of(userId, userId))
+        );
+        assertThat(created.accessScope()).isEqualTo(ProjectEntity.ACCESS_MEMBERS);
+        assertThat(created.memberUserIds()).containsExactly(userId);
+        verify(projectRepository).replaceMembers(created.id(), List.of(userId));
+
+        AuthenticatedUser regular = new AuthenticatedUser(userId, "dev", "USER", "ACTIVE", 1);
+        AuthenticatedUser admin = new AuthenticatedUser(UUID.randomUUID(), "admin", "ADMIN", "ACTIVE", 1);
+        when(projectRepository.findReadyForUser(userId)).thenReturn(List.of());
+        when(projectRepository.findReadyForUsers()).thenReturn(List.of());
+        projectService.listReadyUserProjects(regular);
+        projectService.listReadyUserProjects(admin);
+        verify(projectRepository).findReadyForUser(userId);
+        verify(projectRepository).findReadyForUsers();
+
+        // Webhook rotation & verification
+        UUID gitId = UUID.randomUUID();
+        SecretCryptoService crypto = new SecretCryptoService(properties);
+        ProjectEntity dirEntity = new ProjectEntity(
+                created.id(), "p-members", null, "DIR", "repo-rbac", null, true,
+                hostRoot.resolve("repo-rbac").toString(), null, "READY", null, "READY", "ok", null,
+                null, null, ProjectEntity.CITATION_ADMIN_ONLY,
+                null, OffsetDateTime.now(ZoneOffset.UTC), OffsetDateTime.now(ZoneOffset.UTC), null, Map.of()
+        );
+        when(projectRepository.findActiveById(created.id())).thenReturn(Optional.of(dirEntity));
+        assertThatThrownBy(() -> projectService.rotateOrClearWebhookSecret(created.id(), false))
+                .isInstanceOf(AppException.class)
+                .extracting("code")
+                .isEqualTo("WEBHOOK_GIT_ONLY");
+
+        ProjectEntity gitNoWebhook = new ProjectEntity(
+                gitId, "git-proj", null, "GIT", "https://git.local/a.git", "main", true,
+                tempDir.resolve("managed/" + gitId + "/repo").toString(), null, "READY", null, "READY", "ok", null,
+                null, null, ProjectEntity.CITATION_ADMIN_ONLY,
+                null, OffsetDateTime.now(ZoneOffset.UTC), OffsetDateTime.now(ZoneOffset.UTC),
+                null, Map.of(), null, List.of(), ProjectEntity.ACCESS_ALL, null
+        );
+        when(projectRepository.findActiveById(gitId)).thenReturn(Optional.of(gitNoWebhook));
+        assertThatThrownBy(() -> projectService.triggerWebhookRefresh(gitId, new byte[0], "any", null, null))
+                .isInstanceOf(AppException.class)
+                .extracting("code")
+                .isEqualTo("WEBHOOK_NOT_ENABLED");
+
+        WebhookSecretResponse generated = projectService.rotateOrClearWebhookSecret(gitId, false);
+        assertThat(generated.hasWebhookSecret()).isTrue();
+        assertThat(generated.secret()).hasSize(64);
+        byte[] encSecret = crypto.encrypt(generated.secret());
+
+        ProjectEntity gitWithWebhook = new ProjectEntity(
+                gitId, "git-proj", null, "GIT", "https://git.local/a.git", "main", true,
+                tempDir.resolve("managed/" + gitId + "/repo").toString(), null, "READY", null, "READY", "ok", null,
+                null, null, ProjectEntity.CITATION_ADMIN_ONLY,
+                null, OffsetDateTime.now(ZoneOffset.UTC), OffsetDateTime.now(ZoneOffset.UTC),
+                null, Map.of(), null, List.of(), ProjectEntity.ACCESS_ALL, encSecret
+        );
+        when(projectRepository.findActiveById(gitId)).thenReturn(Optional.of(gitWithWebhook));
+
+        byte[] body = "{\"ref\":\"refs/heads/main\"}".getBytes(StandardCharsets.UTF_8);
+        Mac mac = Mac.getInstance("HmacSHA256");
+        mac.init(new SecretKeySpec(generated.secret().getBytes(StandardCharsets.UTF_8), "HmacSHA256"));
+        String sigHex = HexFormat.of().formatHex(mac.doFinal(body));
+
+        assertThat(projectService.triggerWebhookRefresh(gitId, body, null, sigHex, null).get("status"))
+                .isEqualTo("accepted");
+        assertThat(projectService.triggerWebhookRefresh(gitId, body, generated.secret(), null, null).get("status"))
+                .isEqualTo("accepted");
+        assertThat(projectService.triggerWebhookRefresh(gitId, body, null, null, "sha256=" + sigHex).get("status"))
+                .isEqualTo("accepted");
+        assertThatThrownBy(() -> projectService.triggerWebhookRefresh(gitId, body, "wrong", null, null))
+                .isInstanceOf(AppException.class)
+                .extracting("code")
+                .isEqualTo("INVALID_WEBHOOK_SIGNATURE");
     }
 
     private byte[] createZipBytes(String entryName, String content) throws Exception {

@@ -138,5 +138,17 @@ class CallLogServiceAndControllerTest {
                         .header(HttpHeaders.AUTHORIZATION, "Bearer " + adminToken))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.error").value("Timeout calling upstream"));
+
+        when(callLogService.stats(any())).thenReturn(new CallLogStatsDto(10L, 8L, 1L, 1L, 80.0, 1200L, 450L, 320L));
+        mockMvc.perform(get("/api/admin/call-logs/stats")
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + userToken))
+                .andExpect(status().isForbidden());
+        mockMvc.perform(get("/api/admin/call-logs/stats")
+                        .param("callType", "ASK")
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + adminToken))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.totalCalls").value(10))
+                .andExpect(jsonPath("$.successRate").value(80.0))
+                .andExpect(jsonPath("$.totalPromptTokens").value(1200));
     }
 }

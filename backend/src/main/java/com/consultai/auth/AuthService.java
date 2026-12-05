@@ -1,6 +1,7 @@
 package com.consultai.auth;
 
 import com.consultai.common.AppException;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Service;
 
@@ -17,24 +18,43 @@ public class AuthService {
     private final UserRepository userRepository;
     private final PasswordEncoder passwordEncoder;
     private final JwtService jwtService;
+    private final LoginRateLimiter loginRateLimiter;
 
     public AuthService(UserRepository userRepository, PasswordEncoder passwordEncoder, JwtService jwtService) {
+        this(userRepository, passwordEncoder, jwtService, new LoginRateLimiter());
+    }
+
+    @Autowired
+    public AuthService(
+            UserRepository userRepository,
+            PasswordEncoder passwordEncoder,
+            JwtService jwtService,
+            LoginRateLimiter loginRateLimiter
+    ) {
         this.userRepository = userRepository;
         this.passwordEncoder = passwordEncoder;
         this.jwtService = jwtService;
+        this.loginRateLimiter = loginRateLimiter;
     }
 
     public LoginResponse login(LoginRequest request) {
-        SysUser user = userRepository.findByUsername(request.username().trim())
-                .orElseThrow(() -> AppException.unauthorized("INVALID_CREDENTIALS", INVALID_CREDENTIALS_MSG));
+        return login(request, "unknown");
+    }
 
-        if (!passwordEncoder.matches(request.password(), user.passwordHash())) {
+    public LoginResponse login(LoginRequest request, String clientIp) {
+        String trimmedUsername = request.username().trim();
+        loginRateLimiter.checkAllowed(trimmedUsername, clientIp);
+
+        SysUser user = userRepository.findByUsername(trimmedUsername).orElse(null);
+        if (user == null || !passwordEncoder.matches(request.password(), user.passwordHash())) {
+            loginRateLimiter.recordFailure(trimmedUsername, clientIp);
             throw AppException.unauthorized("INVALID_CREDENTIALS", INVALID_CREDENTIALS_MSG);
         }
         if (!"ACTIVE".equals(user.status())) {
             throw AppException.unauthorized("USER_DISABLED", "账号已被禁用");
         }
 
+        loginRateLimiter.recordSuccess(trimmedUsername, clientIp);
         String token = jwtService.issueToken(user);
         return new LoginResponse(token, user.toProfile());
     }

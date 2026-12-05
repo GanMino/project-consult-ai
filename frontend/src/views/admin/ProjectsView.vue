@@ -28,6 +28,9 @@
                 <span :class="['sk-badge', row.citationVisibility === 'ALL' ? 'is-muted' : 'is-warn']">
                   {{ row.citationVisibility === 'ALL' ? '代码位置：全员可见' : '代码位置：仅管理员' }}
                 </span>
+                <span v-if="row.accessScope === 'MEMBERS'" class="sk-badge is-warn">
+                  仅授权成员 ({{ row.memberUserIds?.length ?? 0 }})
+                </span>
                 <span v-if="row.systemPrompt" class="sk-badge is-ok">已配全局 Prompt</span>
                 <span v-if="row.knowledgeNotes" class="sk-badge is-running">已配知识说明</span>
                 <span v-if="row.quickPrompts?.length" class="sk-badge is-muted">
@@ -47,6 +50,9 @@
               </span>
               <span v-if="row.sourceType === 'GIT' && row.hasGitCredential" class="sk-badge is-warn">
                 含凭证
+              </span>
+              <span v-if="row.sourceType === 'GIT' && row.hasWebhookSecret" class="sk-badge is-ok">
+                Webhook
               </span>
             </div>
             <div v-if="row.sourceRef" class="mono-sub">
@@ -181,6 +187,35 @@
           <p class="field-hint">
             控制问答结果中的参考源码定位、源码预览抽屉及工具路径是否对普通用户开放。
           </p>
+        </el-form-item>
+
+        <el-form-item label="可见范围（工程访问权限）">
+          <el-radio-group v-model="createForm.accessScope">
+            <el-radio-button value="ALL">全员可见（默认）</el-radio-button>
+            <el-radio-button value="MEMBERS">仅授权成员</el-radio-button>
+          </el-radio-group>
+          <p class="field-hint">
+            选择「仅授权成员」后，仅管理员和下方指定用户可在工作台看到或向该工程提问。
+          </p>
+        </el-form-item>
+
+        <el-form-item v-if="createForm.accessScope === 'MEMBERS'" label="授权成员">
+          <el-select
+            v-model="createForm.memberUserIds"
+            multiple
+            filterable
+            collapse-tags
+            collapse-tags-tooltip
+            placeholder="选择可访问该工程的用户"
+            style="width: 100%"
+          >
+            <el-option
+              v-for="u in users"
+              :key="u.id"
+              :label="`${u.username} (${u.role})`"
+              :value="u.id"
+            />
+          </el-select>
         </el-form-item>
 
         <el-form-item label="单次提问的工具检索轮数上限">
@@ -322,6 +357,33 @@
             管理员始终可查看代码位置；普通用户仅在选为「所有用户可见」时展示参考源码与位置信息。
           </p>
         </el-form-item>
+        <el-form-item label="可见范围（工程访问权限）">
+          <el-radio-group v-model="editForm.accessScope">
+            <el-radio-button value="ALL">全员可见（默认）</el-radio-button>
+            <el-radio-button value="MEMBERS">仅授权成员</el-radio-button>
+          </el-radio-group>
+          <p class="field-hint">
+            管理员始终可访问所有工程；普通用户仅在全员可见或被纳入授权成员列表时可访问。
+          </p>
+        </el-form-item>
+        <el-form-item v-if="editForm.accessScope === 'MEMBERS'" label="授权成员">
+          <el-select
+            v-model="editForm.memberUserIds"
+            multiple
+            filterable
+            collapse-tags
+            collapse-tags-tooltip
+            placeholder="选择可访问该工程的用户"
+            style="width: 100%"
+          >
+            <el-option
+              v-for="u in users"
+              :key="u.id"
+              :label="`${u.username} (${u.role})`"
+              :value="u.id"
+            />
+          </el-select>
+        </el-form-item>
         <el-form-item label="单次提问的工具检索轮数上限">
           <el-input-number v-model="editForm.agentMaxIterations" :min="1" :max="2147483647"
             :precision="0" :controls="false" :value-on-clear="null" placeholder="跟随系统默认" />
@@ -381,6 +443,55 @@
               />
             </el-form-item>
           </div>
+
+          <el-form-item label="Webhook 自动同步（支持 Gogs / GitHub HMAC 或 X-Webhook-Token）">
+            <div class="webhook-box">
+              <div class="webhook-head">
+                <span :class="['sk-badge', editTarget.hasWebhookSecret ? 'is-ok' : 'is-muted']">
+                  {{ editTarget.hasWebhookSecret ? '已启用' : '未配置' }}
+                </span>
+                <div class="webhook-actions">
+                  <el-button
+                    size="small"
+                    type="primary"
+                    plain
+                    :loading="webhookLoading"
+                    @click="handleGenerateWebhookSecret"
+                  >
+                    {{ editTarget.hasWebhookSecret ? '重置密钥' : '生成密钥' }}
+                  </el-button>
+                  <el-button
+                    v-if="editTarget.hasWebhookSecret"
+                    size="small"
+                    type="danger"
+                    plain
+                    :loading="webhookLoading"
+                    @click="handleClearWebhookSecret"
+                  >
+                    关闭 Webhook
+                  </el-button>
+                </div>
+              </div>
+              <div class="webhook-url-row">
+                <code class="mono-sub">{{ fullWebhookUrl(editTarget.id) }}</code>
+                <el-button size="small" link @click="copyWebhookValue(fullWebhookUrl(editTarget.id), 'Webhook 地址')">
+                  复制地址
+                </el-button>
+              </div>
+              <div v-if="generatedWebhookSecret" class="webhook-secret-alert">
+                <div class="webhook-secret-title">新密钥（仅本次展示，请立即复制到 Gogs / CI）</div>
+                <div class="webhook-url-row">
+                  <code class="mono-sub">{{ generatedWebhookSecret }}</code>
+                  <el-button size="small" type="primary" link @click="copyWebhookValue(generatedWebhookSecret, 'Webhook 密钥')">
+                    复制密钥
+                  </el-button>
+                </div>
+                <p class="field-hint">
+                  可在 Gogs Push Webhook 中填入上方地址与密钥，或在 CI 中携带请求头 <code>X-Webhook-Token</code> 触发自动拉取。
+                </p>
+              </div>
+            </div>
+          </el-form-item>
         </template>
 
       </el-form>
@@ -430,8 +541,10 @@
 import MarkdownIt from 'markdown-it';
 import { computed, onMounted, onUnmounted, reactive, ref } from 'vue';
 import { ElMessage, ElMessageBox } from 'element-plus';
+import type { UserProfile } from '@/api/auth';
 import { listLlmConfigsApi, type LlmConfigItem } from '@/api/llmConfigs';
 import { extractErrorMessage } from '@/api/http';
+import { listUsersApi } from '@/api/users';
 import {
   createDirProjectApi,
   createGitProjectApi,
@@ -439,12 +552,14 @@ import {
   deleteProjectApi,
   getProjectCapabilitiesApi,
   listAdminProjectsApi,
+  manageProjectWebhookSecretApi,
   refreshProjectApi,
   refreshZipProjectApi,
   updateProjectApi,
   type AdminProjectItem,
   type CitationVisibility,
   type OverviewStatus,
+  type ProjectAccessScope,
   type ProjectCapabilities,
   type ProjectSourceType,
   type ProjectStatus
@@ -472,9 +587,12 @@ const md = new MarkdownIt({ html: false, linkify: true, breaks: true });
 
 const projects = ref<AdminProjectItem[]>([]);
 const llmConfigs = ref<LlmConfigItem[]>([]);
+const users = ref<UserProfile[]>([]);
 const capabilities = ref<ProjectCapabilities>({ hostDirEnabled: false, maxUploadSizeMb: 200 });
 const loading = ref(false);
 const saving = ref(false);
+const webhookLoading = ref(false);
+const generatedWebhookSecret = ref('');
 const refreshingId = ref<string | null>(null);
 
 const createVisible = ref(false);
@@ -496,6 +614,8 @@ const editForm = reactive({
   quickPromptRows: [] as QuickPromptRow[],
   agentMaxIterations: null as number | null,
   citationVisibility: 'ADMIN_ONLY' as CitationVisibility,
+  accessScope: 'ALL' as ProjectAccessScope,
+  memberUserIds: [] as string[],
   gitBranch: '',
   initSubmodules: true,
   submoduleBranchRows: [] as SubmoduleBranchRow[],
@@ -632,6 +752,9 @@ async function loadInitial(): Promise<void> {
     }).catch(() => {}),
     getProjectCapabilitiesApi().then((cap) => {
       capabilities.value = cap;
+    }).catch(() => {}),
+    listUsersApi().then((list) => {
+      users.value = list;
     }).catch(() => {})
   ]);
 }
@@ -673,7 +796,9 @@ async function submitCreate(event?: MouseEvent): Promise<void> {
         systemPrompt,
         citationVisibility,
         knowledgeNotes,
-        quickPrompts
+        quickPrompts,
+        accessScope: createForm.accessScope,
+        memberUserIds: createForm.memberUserIds
       });
     } else if (createForm.sourceType === 'GIT') {
       await createGitProjectApi({
@@ -690,7 +815,9 @@ async function submitCreate(event?: MouseEvent): Promise<void> {
         systemPrompt,
         citationVisibility,
         knowledgeNotes,
-        quickPrompts
+        quickPrompts,
+        accessScope: createForm.accessScope,
+        memberUserIds: createForm.memberUserIds
       });
     } else if (createForm.zipFile) {
       const fd = new FormData();
@@ -711,7 +838,11 @@ async function submitCreate(event?: MouseEvent): Promise<void> {
       fd.append('citationVisibility', citationVisibility);
       fd.append('file', createForm.zipFile);
       const createdZip = await createZipProjectApi(fd);
-      if (quickPrompts.length > 0) {
+      if (
+        quickPrompts.length > 0 ||
+        createForm.accessScope !== 'ALL' ||
+        createForm.memberUserIds.length > 0
+      ) {
         await updateProjectApi(createdZip.id, {
           name: createdZip.name,
           description: createdZip.description,
@@ -720,7 +851,9 @@ async function submitCreate(event?: MouseEvent): Promise<void> {
           agentMaxIterations: createdZip.agentMaxIterations,
           citationVisibility: createdZip.citationVisibility,
           knowledgeNotes: createdZip.knowledgeNotes,
-          quickPrompts
+          quickPrompts,
+          accessScope: createForm.accessScope,
+          memberUserIds: createForm.memberUserIds
         });
       }
     }
@@ -748,6 +881,9 @@ function openEdit(row: AdminProjectItem): void {
   editForm.knowledgeNotes = row.knowledgeNotes ?? '';
   editForm.quickPromptRows = (row.quickPrompts ?? []).map((item) => quickPromptRow(item.title, item.prompt));
   editForm.citationVisibility = row.citationVisibility ?? 'ADMIN_ONLY';
+  editForm.accessScope = row.accessScope ?? 'ALL';
+  editForm.memberUserIds = [...(row.memberUserIds ?? [])];
+  generatedWebhookSecret.value = '';
   editForm.gitBranch = row.gitBranch ?? '';
   editForm.initSubmodules = row.initSubmodules;
   editForm.submoduleBranchRows = Object.entries(row.submoduleBranches ?? {})
@@ -796,6 +932,8 @@ async function submitEdit(): Promise<void> {
       knowledgeNotes: editForm.knowledgeNotes.trim() || null,
       quickPrompts: toQuickPromptPayload(editForm.quickPromptRows),
       citationVisibility: editForm.citationVisibility,
+      accessScope: editForm.accessScope,
+      memberUserIds: editForm.memberUserIds,
       gitBranch: editForm.gitBranch.trim() || null,
       initSubmodules: editForm.initSubmodules,
       submoduleBranches: syncBranches ? submoduleBranchMap(editForm.submoduleBranchRows) : undefined,
@@ -810,6 +948,52 @@ async function submitEdit(): Promise<void> {
     editError.value = extractErrorMessage(err, '保存工程配置失败');
   } finally {
     saving.value = false;
+  }
+}
+
+function fullWebhookUrl(projectId: string): string {
+  const origin = typeof window !== 'undefined' ? window.location.origin : '';
+  return `${origin}/api/webhooks/projects/${projectId}/refresh`;
+}
+
+async function copyWebhookValue(value: string, label: string): Promise<void> {
+  try {
+    await navigator.clipboard.writeText(value);
+    ElMessage.success(`${label}已复制`);
+  } catch {
+    ElMessage.warning('请手动选中复制');
+  }
+}
+
+async function handleGenerateWebhookSecret(): Promise<void> {
+  if (!editTarget.value) return;
+  webhookLoading.value = true;
+  try {
+    const res = await manageProjectWebhookSecretApi(editTarget.value.id, false);
+    generatedWebhookSecret.value = res.secret ?? '';
+    editTarget.value = { ...editTarget.value, hasWebhookSecret: res.hasWebhookSecret };
+    ElMessage.success('已生成新的 Webhook 密钥');
+    await loadProjects(true);
+  } catch (err) {
+    ElMessage.error(extractErrorMessage(err, '生成 Webhook 密钥失败'));
+  } finally {
+    webhookLoading.value = false;
+  }
+}
+
+async function handleClearWebhookSecret(): Promise<void> {
+  if (!editTarget.value) return;
+  webhookLoading.value = true;
+  try {
+    await manageProjectWebhookSecretApi(editTarget.value.id, true);
+    generatedWebhookSecret.value = '';
+    editTarget.value = { ...editTarget.value, hasWebhookSecret: false };
+    ElMessage.success('已关闭该工程的 Webhook 自动同步');
+    await loadProjects(true);
+  } catch (err) {
+    ElMessage.error(extractErrorMessage(err, '关闭 Webhook 失败'));
+  } finally {
+    webhookLoading.value = false;
   }
 }
 
@@ -1008,6 +1192,49 @@ onUnmounted(() => {
   display: grid;
   grid-template-columns: 1fr 1fr;
   gap: 12px;
+}
+
+.webhook-box {
+  width: 100%;
+  padding: 12px;
+  border: 1.5px solid var(--line);
+  border-radius: 10px;
+  background: var(--panel-alt);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.webhook-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.webhook-actions {
+  display: flex;
+  gap: 6px;
+}
+
+.webhook-url-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.webhook-secret-alert {
+  padding: 10px;
+  border-radius: 8px;
+  border: 1.5px solid var(--line);
+  background: var(--panel);
+}
+
+.webhook-secret-title {
+  font-size: 12px;
+  font-weight: 800;
+  margin-bottom: 4px;
 }
 
 .zip-picker {

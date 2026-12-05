@@ -49,6 +49,14 @@ public class AdminUserController {
         return userService.updateStatus(id, request.status(), operator.id());
     }
 
+    @PatchMapping("/{id}/quota")
+    public UserProfile updateQuota(
+            @PathVariable UUID id,
+            @RequestBody UpdateUserQuotaRequest request
+    ) {
+        return userService.updateQuota(id, request != null ? request.dailyAskLimit() : null);
+    }
+
     @PostMapping("/{id}/reset-password")
     public Map<String, String> resetPassword(
             @PathVariable UUID id,

@@ -67,6 +67,33 @@
       </div>
     </div>
 
+    <div class="stats-grid" aria-label="调用日志汇总指标">
+      <div class="sk-panel-sm stat-card">
+        <div class="stat-label">总调用次数</div>
+        <div class="stat-value tabular-nums">{{ formatCount(stats.totalCalls) }}</div>
+        <div class="stat-sub tabular-nums">
+          成功 {{ formatCount(stats.successCalls) }} · 截断 {{ formatCount(stats.truncatedCalls) }} · 失败 {{ formatCount(stats.failedCalls) }}
+        </div>
+      </div>
+      <div class="sk-panel-sm stat-card">
+        <div class="stat-label">调用成功率</div>
+        <div class="stat-value tabular-nums">{{ stats.successRate.toFixed(1) }}%</div>
+        <div class="stat-sub">按当前筛选条件实时统计</div>
+      </div>
+      <div class="sk-panel-sm stat-card">
+        <div class="stat-label">累计 Token 消耗</div>
+        <div class="stat-value tabular-nums">{{ formatCount(stats.totalPromptTokens + stats.totalCompletionTokens) }}</div>
+        <div class="stat-sub tabular-nums">
+          输入 {{ formatCount(stats.totalPromptTokens) }} / 输出 {{ formatCount(stats.totalCompletionTokens) }}
+        </div>
+      </div>
+      <div class="sk-panel-sm stat-card">
+        <div class="stat-label">平均响应耗时</div>
+        <div class="stat-value tabular-nums">{{ formatLatency(stats.avgLatencyMs) }}</div>
+        <div class="stat-sub">单次模型调用端到端均值</div>
+      </div>
+    </div>
+
     <div class="sk-table-wrap">
       <el-table v-loading="loading" :data="logs" style="width: 100%">
         <template #empty>
@@ -223,7 +250,7 @@
 import { onMounted, reactive, ref } from 'vue';
 import { ElMessage } from 'element-plus';
 import type { UserProfile } from '@/api/auth';
-import { getCallLogDetailApi, listCallLogsApi, type CallLogItem } from '@/api/callLogs';
+import { getCallLogDetailApi, getCallLogStatsApi, listCallLogsApi, type CallLogItem, type CallLogStats } from '@/api/callLogs';
 import { extractErrorMessage } from '@/api/http';
 import { listLlmConfigsApi, type LlmConfigItem } from '@/api/llmConfigs';
 import { listAdminProjectsApi, type AdminProjectItem } from '@/api/projects';
@@ -242,6 +269,16 @@ const total = ref(0);
 const currentPage = ref(1);
 const pageSize = ref(20);
 const loading = ref(false);
+const stats = ref<CallLogStats>({
+  totalCalls: 0,
+  successCalls: 0,
+  truncatedCalls: 0,
+  failedCalls: 0,
+  successRate: 0,
+  totalPromptTokens: 0,
+  totalCompletionTokens: 0,
+  avgLatencyMs: 0
+});
 
 const users = ref<UserProfile[]>([]);
 const projects = ref<AdminProjectItem[]>([]);
@@ -255,14 +292,30 @@ function formatTime(iso: string): string {
   return iso ? new Date(iso).toLocaleString('zh-CN', { hour12: false }) : '-';
 }
 
-async function loadLogs(): Promise<void> {
+function formatCount(value: number): string {
+  return Number.isFinite(value) ? value.toLocaleString('zh-CN') : '0';
+}
+
+async function loadLogs(withStats = false): Promise<void> {
   loading.value = true;
   try {
-    const res = await listCallLogsApi(
-      buildCallLogQueryParams(filter, currentPage.value - 1, pageSize.value)
-    );
-    logs.value = res.items;
-    total.value = res.total;
+    const query = buildCallLogQueryParams(filter, currentPage.value - 1, pageSize.value);
+    if (withStats) {
+      const { page: _p, size: _s, ...statsQuery } = query;
+      const [res, statsRes] = await Promise.all([
+        listCallLogsApi(query),
+        getCallLogStatsApi(statsQuery).catch(() => null)
+      ]);
+      logs.value = res.items;
+      total.value = res.total;
+      if (statsRes) {
+        stats.value = statsRes;
+      }
+    } else {
+      const res = await listCallLogsApi(query);
+      logs.value = res.items;
+      total.value = res.total;
+    }
   } catch (err) {
     ElMessage.error(extractErrorMessage(err, '加载调用日志失败'));
   } finally {
@@ -272,18 +325,18 @@ async function loadLogs(): Promise<void> {
 
 function handleSearch(): void {
   currentPage.value = 1;
-  void loadLogs();
+  void loadLogs(true);
 }
 
 function handleReset(): void {
   Object.assign(filter, createEmptyLogFilter());
   currentPage.value = 1;
-  void loadLogs();
+  void loadLogs(true);
 }
 
 function handleSizeChange(): void {
   currentPage.value = 1;
-  void loadLogs();
+  void loadLogs(false);
 }
 
 async function openDetail(id: string): Promise<void> {
@@ -301,7 +354,7 @@ async function openDetail(id: string): Promise<void> {
 
 onMounted(() => {
   void Promise.all([
-    loadLogs(),
+    loadLogs(true),
     listUsersApi().then((res) => { users.value = res; }).catch(() => {}),
     listAdminProjectsApi().then((res) => { projects.value = res; }).catch(() => {}),
     listLlmConfigsApi().then((res) => { configs.value = res; }).catch(() => {})
@@ -354,6 +407,36 @@ onMounted(() => {
 .filter-actions {
   display: flex;
   gap: 8px;
+}
+
+.stats-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
+  gap: 12px;
+}
+
+.stat-card {
+  padding: 12px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.stat-label {
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--muted);
+}
+
+.stat-value {
+  font-size: 22px;
+  font-weight: 800;
+  line-height: 1.2;
+}
+
+.stat-sub {
+  font-size: 12px;
+  color: var(--muted);
 }
 
 .model-cell {

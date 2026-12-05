@@ -1,5 +1,7 @@
 package com.consultai.auth;
 
+import jakarta.validation.constraints.Max;
+import jakarta.validation.constraints.Min;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.Pattern;
 import jakarta.validation.constraints.Size;
@@ -16,6 +18,12 @@ public record CreateUserRequest(
         String password,
         @NotBlank(message = "角色不能为空")
         @Pattern(regexp = "ADMIN|USER", message = "角色仅支持 ADMIN 或 USER")
-        String role
+        String role,
+        @Min(value = 1, message = "每日提问上限须为 1 至 100000 之间的正整数")
+        @Max(value = 100000, message = "每日提问上限须为 1 至 100000 之间的正整数")
+        Integer dailyAskLimit
 ) {
+    public CreateUserRequest(String username, String password, String role) {
+        this(username, password, role, null);
+    }
 }

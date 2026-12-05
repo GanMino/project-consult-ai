@@ -26,8 +26,11 @@ public class ProjectFileController {
     }
 
     @GetMapping("/{id}/vision")
-    public Map<String, Object> vision(@PathVariable UUID id) {
-        return consultService.projectCapabilities(id);
+    public Map<String, Object> vision(
+            @AuthenticationPrincipal AuthenticatedUser user,
+            @PathVariable UUID id
+    ) {
+        return consultService.projectCapabilities(user, id);
     }
 
     @GetMapping("/{id}/file")

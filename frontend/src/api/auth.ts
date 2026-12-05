@@ -9,6 +9,7 @@ export interface UserProfile {
   role: UserRole;
   status: UserStatus;
   createdAt: string;
+  dailyAskLimit?: number | null;
 }
 
 export interface LoginResponse {

@@ -52,7 +52,8 @@ public class SecurityConfig {
                                 "/admin/**",
                                 "/api/health",
                                 "/actuator/health",
-                                "/api/auth/login"
+                                "/api/auth/login",
+                                "/api/webhooks/**"
                         ).permitAll()
                         .requestMatchers("/api/admin/**").hasRole("ADMIN")
                         .requestMatchers("/api/**").authenticated()

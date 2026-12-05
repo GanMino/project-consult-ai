@@ -4,10 +4,18 @@ export type ProjectSourceType = 'DIR' | 'GIT' | 'ZIP';
 export type ProjectStatus = 'PREPARING' | 'READY' | 'FAILED';
 export type OverviewStatus = 'PENDING' | 'ANALYZING' | 'READY' | 'FAILED';
 export type CitationVisibility = 'ADMIN_ONLY' | 'ALL';
+export type ProjectAccessScope = 'ALL' | 'MEMBERS';
 
 export interface QuickPromptItem {
   title: string;
   prompt: string;
+}
+
+export interface WebhookSecretResponse {
+  projectId: string;
+  hasWebhookSecret: boolean;
+  secret: string | null;
+  webhookPath: string;
 }
 
 export interface AdminProjectItem {
@@ -31,6 +39,9 @@ export interface AdminProjectItem {
   citationVisibility: CitationVisibility;
   knowledgeNotes: string | null;
   quickPrompts: QuickPromptItem[];
+  accessScope: ProjectAccessScope;
+  memberUserIds: string[];
+  hasWebhookSecret: boolean;
   createdAt: string;
   updatedAt: string;
 }
@@ -61,6 +72,8 @@ export interface CreateDirProjectPayload {
   citationVisibility?: CitationVisibility;
   knowledgeNotes?: string | null;
   quickPrompts?: QuickPromptItem[];
+  accessScope?: ProjectAccessScope;
+  memberUserIds?: string[];
 }
 
 export interface CreateGitProjectPayload {
@@ -78,6 +91,8 @@ export interface CreateGitProjectPayload {
   citationVisibility?: CitationVisibility;
   knowledgeNotes?: string | null;
   quickPrompts?: QuickPromptItem[];
+  accessScope?: ProjectAccessScope;
+  memberUserIds?: string[];
 }
 
 export interface UpdateProjectPayload {
@@ -95,6 +110,8 @@ export interface UpdateProjectPayload {
   citationVisibility?: CitationVisibility;
   knowledgeNotes?: string | null;
   quickPrompts?: QuickPromptItem[];
+  accessScope?: ProjectAccessScope;
+  memberUserIds?: string[];
 }
 
 export async function listAdminProjectsApi(): Promise<AdminProjectItem[]> {
@@ -157,6 +174,18 @@ export async function refreshZipProjectApi(
 
 export async function deleteProjectApi(id: string): Promise<void> {
   await http.delete(`/admin/projects/${id}`);
+}
+
+export async function manageProjectWebhookSecretApi(
+  id: string,
+  clear = false
+): Promise<WebhookSecretResponse> {
+  const { data } = await http.post<WebhookSecretResponse>(
+    `/admin/projects/${id}/webhook-secret`,
+    null,
+    { params: clear ? { clear: true } : undefined }
+  );
+  return data;
 }
 
 export async function listReadyProjectsApi(): Promise<UserProjectItem[]> {

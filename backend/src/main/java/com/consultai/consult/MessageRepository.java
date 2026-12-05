@@ -102,6 +102,20 @@ public class MessageRepository {
         }
     }
 
+    public long countTodayUserQuestions(UUID userId) {
+        return jdbcClient.sql("""
+                        SELECT COUNT(*)
+                        FROM message m
+                        JOIN conversation c ON c.id = m.conversation_id
+                        WHERE c.user_id = ?
+                          AND m.role = 'user'
+                          AND m.created_at >= date_trunc('day', NOW() AT TIME ZONE 'UTC')
+                        """)
+                .param(userId)
+                .query(Long.class)
+                .single();
+    }
+
     public ChatAttachment attachment(UUID conversationId, UUID attachmentId) {
         return attachment(conversationId, null, attachmentId);
     }

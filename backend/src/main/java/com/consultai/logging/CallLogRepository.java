@@ -49,7 +49,10 @@ public class CallLogRepository {
                 .update();
     }
 
-    public PageResponse<CallLogDto> search(CallLogFilter filter) {
+    private record WhereClause(String sql, List<Object> params) {
+    }
+
+    private WhereClause buildWhereClause(CallLogFilter filter) {
         StringBuilder where = new StringBuilder(" WHERE 1=1");
         List<Object> params = new ArrayList<>();
 
@@ -89,6 +92,13 @@ public class CallLogRepository {
             where.append(" AND l.created_at <= ?");
             params.add(filter.to());
         }
+        return new WhereClause(where.toString(), params);
+    }
+
+    public PageResponse<CallLogDto> search(CallLogFilter filter) {
+        WhereClause whereClause = buildWhereClause(filter);
+        String where = whereClause.sql();
+        List<Object> params = whereClause.params();
 
         long total = jdbcClient.sql("SELECT COUNT(*) FROM llm_call_log l" + where)
                 .params(params)
@@ -119,6 +129,41 @@ public class CallLogRepository {
                 .list();
 
         return new PageResponse<>(items, total, filter.page(), filter.size());
+    }
+
+    public CallLogStatsDto stats(CallLogFilter filter) {
+        WhereClause whereClause = buildWhereClause(filter);
+        String sql = """
+                SELECT COUNT(*) AS total_calls,
+                       COUNT(*) FILTER (WHERE l.status = 'SUCCESS') AS success_calls,
+                       COUNT(*) FILTER (WHERE l.status = 'TRUNCATED') AS truncated_calls,
+                       COUNT(*) FILTER (WHERE l.status = 'FAILED') AS failed_calls,
+                       COALESCE(SUM(l.prompt_tokens), 0) AS total_prompt_tokens,
+                       COALESCE(SUM(l.completion_tokens), 0) AS total_completion_tokens,
+                       COALESCE(ROUND(AVG(l.latency_ms)), 0) AS avg_latency_ms
+                FROM llm_call_log l
+                """ + whereClause.sql();
+
+        return jdbcClient.sql(sql)
+                .params(whereClause.params())
+                .query((rs, rowNum) -> {
+                    long total = rs.getLong("total_calls");
+                    long success = rs.getLong("success_calls");
+                    long truncated = rs.getLong("truncated_calls");
+                    long failed = rs.getLong("failed_calls");
+                    double rate = total == 0 ? 0.0 : Math.round((success * 1000.0) / total) / 10.0;
+                    return new CallLogStatsDto(
+                            total,
+                            success,
+                            truncated,
+                            failed,
+                            rate,
+                            rs.getLong("total_prompt_tokens"),
+                            rs.getLong("total_completion_tokens"),
+                            rs.getLong("avg_latency_ms")
+                    );
+                })
+                .single();
     }
 
     public Optional<CallLogDto> findById(UUID id) {

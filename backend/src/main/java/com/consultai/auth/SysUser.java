@@ -13,11 +13,24 @@ public record SysUser(
         String role,
         String status,
         int tokenVersion,
-        OffsetDateTime createdAt
+        OffsetDateTime createdAt,
+        Integer dailyAskLimit
 ) {
 
+    public SysUser(
+            UUID id,
+            String username,
+            String passwordHash,
+            String role,
+            String status,
+            int tokenVersion,
+            OffsetDateTime createdAt
+    ) {
+        this(id, username, passwordHash, role, status, tokenVersion, createdAt, null);
+    }
+
     public UserProfile toProfile() {
-        return new UserProfile(id, username, role, status, createdAt);
+        return new UserProfile(id, username, role, status, createdAt, dailyAskLimit);
     }
 
     public AuthenticatedUser toAuthenticated() {

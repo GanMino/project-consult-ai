@@ -1,4 +1,4 @@
-import type { CitationVisibility, ProjectSourceType, QuickPromptItem } from '@/api/projects';
+import type { CitationVisibility, ProjectAccessScope, ProjectSourceType, QuickPromptItem } from '@/api/projects';
 
 export const MAX_ZIP_UPLOAD_BYTES = 200 * 1024 * 1024;
 export const MAX_SYSTEM_PROMPT_CHARS = 8000;
@@ -86,6 +86,8 @@ export interface CreateProjectFormState {
   quickPromptRows: QuickPromptRow[];
   agentMaxIterations: number | null;
   citationVisibility: CitationVisibility;
+  accessScope: ProjectAccessScope;
+  memberUserIds: string[];
   subPath: string;
   gitUrl: string;
   gitBranch: string;
@@ -107,6 +109,8 @@ export function createEmptyProjectForm(): CreateProjectFormState {
     quickPromptRows: [],
     agentMaxIterations: null,
     citationVisibility: 'ADMIN_ONLY',
+    accessScope: 'ALL',
+    memberUserIds: [],
     subPath: '',
     gitUrl: '',
     gitBranch: '',

@@ -151,4 +151,33 @@ class UserServiceTest {
                 argThat(hash -> passwordEncoder.matches("newPass999", hash))
         );
     }
+
+    @Test
+    void updatesAndValidatesDailyAskQuota() {
+        UUID userId = UUID.randomUUID();
+        SysUser user = new SysUser(
+                userId, "dev1", "hash", "USER", "ACTIVE", 1, OffsetDateTime.now(ZoneOffset.UTC)
+        );
+        SysUser withLimit = new SysUser(
+                userId, "dev1", "hash", "USER", "ACTIVE", 1, user.createdAt(), 25
+        );
+        when(userRepository.findById(userId))
+                .thenReturn(Optional.of(user))
+                .thenReturn(Optional.of(withLimit))
+                .thenReturn(Optional.of(withLimit))
+                .thenReturn(Optional.of(user));
+
+        UserProfile updated = userService.updateQuota(userId, 25);
+        assertThat(updated.dailyAskLimit()).isEqualTo(25);
+        verify(userRepository).updateDailyAskLimit(userId, 25);
+
+        UserProfile cleared = userService.updateQuota(userId, null);
+        assertThat(cleared.dailyAskLimit()).isNull();
+        verify(userRepository).updateDailyAskLimit(userId, null);
+
+        assertThatThrownBy(() -> userService.updateQuota(userId, 0))
+                .isInstanceOf(AppException.class)
+                .extracting("code")
+                .isEqualTo("INVALID_DAILY_LIMIT");
+    }
 }

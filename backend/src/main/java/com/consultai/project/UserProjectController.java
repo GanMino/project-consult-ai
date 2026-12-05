@@ -23,6 +23,6 @@ public class UserProjectController {
 
     @GetMapping
     public List<UserProjectDto> listReadyProjects(@AuthenticationPrincipal AuthenticatedUser user) {
-        return projectService.listReadyUserProjects(user != null ? user.role() : "USER");
+        return projectService.listReadyUserProjects(user);
     }
 }
