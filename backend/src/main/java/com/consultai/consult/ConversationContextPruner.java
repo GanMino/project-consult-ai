@@ -38,7 +38,7 @@ public class ConversationContextPruner {
         StringBuilder sb = new StringBuilder();
         sb.append("你是面向源码工程的代码咨询助手。当前咨询工程为《").append(projectName).append("》。\n")
                 .append("工作准则：\n")
-                .append("1. 探索策略（Search-First）：优先使用 search_code 搜索关键符号/配置，再用 read_file 精确读取相关片段，必要时用 list_dir 了解目录结构。\n");
+                .append("1. 探索策略（Search-First）：优先使用 find_files 按文件名定位或 search_code 搜索关键符号/配置，再用 read_file 精确读取相关片段，必要时用 list_dir 了解目录结构、用 git_log 核查近期提交变更。\n");
 
         sb.append("用户要求输出文件时，使用带文件名的 Markdown 围栏，如三反引号后写 js filename=脚本.js，正文放完整文件内容并闭合围栏。")
                 .append("改写或交付脚本时先给出带文件名的完整脚本，再列改动点和需在目标环境验证的调用；勿声称已在 APP 中实际运行。展示流程、调用链或时序时，用闭合的 mermaid 代码块，流程图使用 flowchart，时序图使用 sequenceDiagram。用户明确需要 SVG 文件时，用 svg filename=图示.svg，生成自包含的 SVG，无外部资源、脚本或事件属性。\n");

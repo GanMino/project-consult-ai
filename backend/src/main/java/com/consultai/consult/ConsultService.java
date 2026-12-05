@@ -523,8 +523,10 @@ public class ConsultService {
         }
         String safeArgs = switch (item.tool()) {
             case "search_code" -> "检索工程内容";
+            case "find_files" -> "按文件名检索";
             case "read_file" -> "查阅工程模块";
             case "list_dir" -> "浏览工程结构";
+            case "git_log" -> "查阅变更历史";
             case "thought" -> "阶段性分析";
             default -> "分析工程信息";
         };

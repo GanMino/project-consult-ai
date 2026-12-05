@@ -175,12 +175,16 @@
               v-model="form.maxTokens"
               :min="1"
               :max="128000"
-              :step="256"
+              :step="1024"
+              placeholder="留空走模型默认"
               controls-position="right"
               style="width: 100%"
             />
           </el-form-item>
         </div>
+        <p class="field-hint">
+          推理模型的思考过程也会计入 Max Tokens；建议设为 16384 或以上，留空则使用上游默认上限。
+        </p>
 
         <div class="switch-row">
           <el-form-item label="启用状态">

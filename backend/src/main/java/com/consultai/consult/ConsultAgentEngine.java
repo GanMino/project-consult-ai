@@ -183,6 +183,7 @@ public class ConsultAgentEngine {
         List<ToolTraceItem> toolTrace = new ArrayList<>();
         CitationCollector citationCollector = new CitationCollector();
         StringBuilder answerBuilder = new StringBuilder();
+        java.util.Set<String> executedToolKeys = new java.util.HashSet<>();
         int stepCounter = 0;
 
         if (ctx.deepThinking() && !cancelled.get()) {
@@ -218,7 +219,7 @@ public class ConsultAgentEngine {
             }
             StringBuilder turnText = new StringBuilder();
             ChatResponse response = invokeStreamingTurn(
-                    model, messages, toolSpecs, ctx, cancelled, listener::onDelta, turnText
+                    model, TurnContextCompactor.compact(messages), toolSpecs, ctx, cancelled, listener::onDelta, turnText
             );
             if (cancelled.get()) {
                 answerBuilder.append(turnText);
@@ -258,23 +259,31 @@ public class ConsultAgentEngine {
                 ToolProject target = targets.get(req.name());
                 String toolName = operations.getOrDefault(req.name(), req.name());
                 Map<String, Object> args = parseArgs(req.arguments());
-                String argsSummary = (target == null ? "" : "【" + target.name() + "】") + summarizeArgs(toolName, args);
+                String rawArgsSummary = summarizeArgs(toolName, args);
+                String argsSummary = (target == null ? "" : "【" + target.name() + "】") + rawArgsSummary;
+                String callKey = (target == null ? "" : target.id().toString()) + "|" + toolName + "|" + rawArgsSummary;
 
                 listener.onToolEvent(new ToolTraceItem(stepCounter, toolName, argsSummary, "running", null));
 
                 String toolResult;
                 String status = "done";
                 String resultSummary;
-                try {
-                    if (joint && target == null) throw AppException.badRequest("UNKNOWN_TOOL", "请使用本轮所选工程对应的工具");
-                    toolResult = executeSingleTool(target == null ? projectRoot : target.root(), toolName, args, citationCollector, target);
-                    if (target != null) toolResult = "工程：" + target.name() + "\n" + toolResult;
-                    resultSummary = summarizeResult(toolResult);
-                } catch (Exception ex) {
-                    status = "error";
-                    String msg = ex.getMessage() != null ? ex.getMessage() : ex.getClass().getSimpleName();
-                    toolResult = "工具执行失败：" + msg;
-                    resultSummary = summarizeResult(toolResult);
+                if (executedToolKeys.contains(callKey)) {
+                    toolResult = "提示：本轮已执行过相同的只读查询（" + rawArgsSummary + "），请直接复用前文结果或更换关键词、路径或行号区间，避免重复查询。";
+                    resultSummary = "已跳过重复查询";
+                } else {
+                    try {
+                        if (joint && target == null) throw AppException.badRequest("UNKNOWN_TOOL", "请使用本轮所选工程对应的工具");
+                        toolResult = executeSingleTool(target == null ? projectRoot : target.root(), toolName, args, citationCollector, target);
+                        if (target != null) toolResult = "工程：" + target.name() + "\n" + toolResult;
+                        resultSummary = summarizeResult(toolResult);
+                        executedToolKeys.add(callKey);
+                    } catch (Exception ex) {
+                        status = "error";
+                        String msg = ex.getMessage() != null ? ex.getMessage() : ex.getClass().getSimpleName();
+                        toolResult = "工具执行失败：" + msg;
+                        resultSummary = summarizeResult(toolResult);
+                    }
                 }
 
                 ToolTraceItem doneItem = new ToolTraceItem(stepCounter, toolName, argsSummary, status, resultSummary);
@@ -296,7 +305,7 @@ public class ConsultAgentEngine {
         ));
         StringBuilder wrapupText = new StringBuilder();
         ChatResponse finalResp = invokeStreamingTurn(
-                model, messages, List.of(), ctx, cancelled, listener::onDelta, wrapupText
+                model, TurnContextCompactor.compact(messages), List.of(), ctx, cancelled, listener::onDelta, wrapupText
         );
         AiMessage finalAi = finalResp != null ? finalResp.aiMessage() : null;
         String finalChunk = emitMissingFallbackText(wrapupText, finalAi, listener);
@@ -481,6 +490,16 @@ public class ConsultAgentEngine {
                     asString(args.get("pattern")),
                     asString(args.get("glob"))
             );
+            case "find_files" -> toolExecutor.findFiles(
+                    projectRoot,
+                    asString(args.get("glob")),
+                    asString(args.get("path"))
+            );
+            case "git_log" -> toolExecutor.gitLog(
+                    projectRoot,
+                    asString(args.get("path")),
+                    asInteger(args.get("limit"))
+            );
             default -> throw AppException.badRequest("UNKNOWN_TOOL", "未知只读工具: " + toolName);
         };
     }
@@ -519,6 +538,18 @@ public class ConsultAgentEngine {
                 Integer depth = asInteger(args.get("depth"));
                 yield "path=\"" + (path != null && !path.isBlank() ? path : ".") + "\""
                         + (depth != null ? ", depth=" + depth : "");
+            }
+            case "find_files" -> {
+                String glob = asString(args.get("glob"));
+                String path = asString(args.get("path"));
+                yield "glob=\"" + (glob != null ? glob : "") + "\""
+                        + (path != null && !path.isBlank() ? ", path=\"" + path + "\"" : "");
+            }
+            case "git_log" -> {
+                String path = asString(args.get("path"));
+                Integer limit = asInteger(args.get("limit"));
+                yield "path=\"" + (path != null && !path.isBlank() ? path : ".") + "\""
+                        + (limit != null ? ", limit=" + limit : "");
             }
             default -> args.toString();
         };

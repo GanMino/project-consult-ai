@@ -3,6 +3,7 @@ package com.consultai.consult;
 import com.consultai.common.AppException;
 import com.consultai.project.ProjectPathSandbox;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import org.eclipse.jgit.api.Git;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -99,5 +100,61 @@ class CodeToolExecutorTest {
         CodeToolExecutor fastTimeoutExec = new CodeToolExecutor(sandbox, objectMapper, fakeRg.toString(), 1L);
         String timeoutOut = fastTimeoutExec.searchCode(root, "anything", null);
         assertThat(timeoutOut).contains("超时");
+    }
+
+    @Test
+    void findFilesMatchesGlobAndRejectsIllegalGlobAndSandboxPaths(@TempDir Path root) throws Exception {
+        Files.createDirectories(root.resolve("src/web"));
+        Files.writeString(root.resolve("src/web/OrderView.vue"), "<template/>");
+        Files.writeString(root.resolve("src/App.java"), "class App {}");
+        Files.createDirectories(root.resolve("node_modules/pkg"));
+        Files.writeString(root.resolve("node_modules/pkg/IgnoredView.vue"), "<template/>");
+        Files.writeString(root.resolve(".env"), "KEY=123");
+
+        CodeToolExecutor executor = new CodeToolExecutor(sandbox, objectMapper);
+        String vueFiles = executor.findFiles(root, "*View.vue", null);
+        assertThat(vueFiles)
+                .contains("src/web/OrderView.vue")
+                .doesNotContain("App.java")
+                .doesNotContain("node_modules");
+
+        assertThatThrownBy(() -> executor.findFiles(root, "../*.vue", null))
+                .isInstanceOf(AppException.class)
+                .extracting("code")
+                .isEqualTo("INVALID_GLOB");
+    }
+
+    @Test
+    void gitLogReadsCommitHistoryAndHandlesSubpathAndNonGitRoot(@TempDir Path root) throws Exception {
+        CodeToolExecutor executor = new CodeToolExecutor(sandbox, objectMapper);
+        Path nonGitDir = Files.createDirectories(root.resolve("plain-zip"));
+        assertThat(executor.gitLog(nonGitDir, null, null)).contains("不是 Git 仓库");
+
+        Path repoDir = Files.createDirectories(root.resolve("git-repo"));
+        Files.createDirectories(repoDir.resolve("src"));
+        Files.writeString(repoDir.resolve("src/A.java"), "class A {}");
+        Files.writeString(repoDir.resolve("src/B.java"), "class B {}");
+        Files.writeString(repoDir.resolve(".env"), "SECRET=1");
+
+        try (Git git = Git.init().setDirectory(repoDir.toFile()).call()) {
+            git.add().addFilepattern("src/A.java").call();
+            git.commit().setAuthor("Alice", "alice@example.com").setCommitter("Alice", "alice@example.com")
+                    .setMessage("feat: add A").call();
+
+            git.add().addFilepattern("src/B.java").call();
+            git.commit().setAuthor("Bob", "bob@example.com").setCommitter("Bob", "bob@example.com")
+                    .setMessage("fix: add B").call();
+        }
+
+        String fullLog = executor.gitLog(repoDir, null, 10);
+        assertThat(fullLog).contains("fix: add B").contains("feat: add A").contains("Bob").contains("Alice");
+
+        String aOnlyLog = executor.gitLog(repoDir, "src/A.java", 5);
+        assertThat(aOnlyLog).contains("feat: add A").doesNotContain("fix: add B");
+
+        assertThatThrownBy(() -> executor.gitLog(repoDir, ".env", 5))
+                .isInstanceOf(AppException.class)
+                .extracting("code")
+                .isEqualTo("SENSITIVE_PATH_BLOCKED");
     }
 }

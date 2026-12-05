@@ -76,10 +76,16 @@ public class ChatModelFactory {
     private OpenAiChatRequestParameters openAiParameters(LlmConfigEntity cfg, Integer limit) {
         var parameters = OpenAiChatRequestParameters.builder();
         if ("gpt-6.2-sol".equals(cfg.modelName())) {
-            parameters.maxCompletionTokens(limit);
+            if (limit != null) {
+                parameters.maxCompletionTokens(limit);
+            }
         } else {
-            parameters.maxOutputTokens(limit);
-            parameters.temperature(cfg.temperature());
+            if (limit != null) {
+                parameters.maxOutputTokens(limit);
+            }
+            if (cfg.temperature() != null) {
+                parameters.temperature(cfg.temperature());
+            }
         }
         return parameters.build();
     }

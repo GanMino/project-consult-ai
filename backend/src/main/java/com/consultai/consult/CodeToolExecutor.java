@@ -6,6 +6,9 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import dev.langchain4j.agent.tool.ToolSpecification;
 import dev.langchain4j.model.chat.request.json.JsonObjectSchema;
+import org.eclipse.jgit.api.Git;
+import org.eclipse.jgit.api.errors.NoHeadException;
+import org.eclipse.jgit.revwalk.RevCommit;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
 
@@ -17,6 +20,9 @@ import java.nio.charset.MalformedInputException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Instant;
+import java.time.ZoneOffset;
+import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
@@ -34,9 +40,17 @@ public class CodeToolExecutor {
     static final int MAX_READ_LINES = 400;
     static final int MAX_READ_BYTES = 32 * 1024;
     static final int MAX_SEARCH_MATCHES = 100;
+    static final int MAX_FIND_FILES = 200;
+    static final int DEFAULT_GIT_LOG_LIMIT = 10;
+    static final int MAX_GIT_LOG_LIMIT = 30;
     private static final int BINARY_PROBE_BYTES = 8192;
     private static final int MAX_LINE_PREVIEW_CHARS = 300;
     private static final long DEFAULT_SEARCH_TIMEOUT_SECONDS = 10L;
+    private static final DateTimeFormatter GIT_DATE_FMT = DateTimeFormatter.ISO_LOCAL_DATE;
+    private static final List<String> RG_IGNORED_GLOBS = List.of(
+            "!.git", "!.git/**", "!node_modules/**", "!target/**", "!dist/**", "!build/**",
+            "!.env", "!.env.*", "!*.pem", "!*.key", "!*.p12", "!*.pfx", "!id_rsa*", "!id_ed25519*"
+    );
 
     private final ProjectPathSandbox sandbox;
     private final ObjectMapper objectMapper;
@@ -95,6 +109,23 @@ public class CodeToolExecutor {
                                 .addStringProperty("pattern", "Search literal or regex pattern")
                                 .addStringProperty("glob", "Optional file glob filter, e.g. '*.java' or 'frontend/**'")
                                 .required("pattern")
+                                .build())
+                        .build(),
+                ToolSpecification.builder()
+                        .name("find_files")
+                        .description("Find source file paths by filename or glob pattern inside the project root (ignores build outputs, .git, and secrets).")
+                        .parameters(JsonObjectSchema.builder()
+                                .addStringProperty("glob", "Filename or path glob pattern, e.g. '*Controller*.java', '*.vue', or '*Order*'")
+                                .addStringProperty("path", "Optional relative directory scope from project root; defaults to '.'")
+                                .required("glob")
+                                .build())
+                        .build(),
+                ToolSpecification.builder()
+                        .name("git_log")
+                        .description("Inspect recent read-only Git commit history for the repository or a specific relative file or directory path.")
+                        .parameters(JsonObjectSchema.builder()
+                                .addStringProperty("path", "Optional relative file or directory path inside project root")
+                                .addIntegerProperty("limit", "Number of recent commits to return (1..30, default 10)")
                                 .build())
                         .build()
         );
@@ -276,17 +307,7 @@ public class CodeToolExecutor {
             throw AppException.badRequest("INVALID_SEARCH_PATTERN", "搜索词包含非法空字符");
         }
 
-        String sanitizedGlob = null;
-        if (glob != null && !glob.isBlank()) {
-            String trimmedGlob = glob.trim();
-            if (trimmedGlob.indexOf('\0') >= 0
-                    || trimmedGlob.indexOf('\n') >= 0
-                    || trimmedGlob.indexOf('\r') >= 0
-                    || trimmedGlob.contains("..")) {
-                throw AppException.badRequest("INVALID_GLOB", "glob 过滤表达式包含非法字符");
-            }
-            sanitizedGlob = trimmedGlob;
-        }
+        String sanitizedGlob = validateGlob(glob);
 
         Path realRoot = toRealRoot(projectRoot);
         List<String> cmd = new ArrayList<>();
@@ -296,10 +317,7 @@ public class CodeToolExecutor {
         cmd.add(String.valueOf(MAX_SEARCH_MATCHES));
         cmd.add("--max-filesize");
         cmd.add("1M");
-        for (String ignoredGlob : List.of(
-                "!.git", "!.git/**", "!node_modules/**", "!target/**", "!dist/**", "!build/**",
-                "!.env", "!.env.*", "!*.pem", "!*.key", "!*.p12", "!*.pfx", "!id_rsa*", "!id_ed25519*"
-        )) {
+        for (String ignoredGlob : RG_IGNORED_GLOBS) {
             cmd.add("--glob");
             cmd.add(ignoredGlob);
         }
@@ -406,6 +424,201 @@ public class CodeToolExecutor {
             sb.append("... (命中已达上限 ").append(MAX_SEARCH_MATCHES).append(" 条，建议缩小检索范围)");
         }
         return sb.toString().trim();
+    }
+
+    public String findFiles(Path projectRoot, String glob, String rawPath) {
+        String sanitizedGlob = validateGlob(glob);
+        if (sanitizedGlob == null) {
+            throw AppException.badRequest("INVALID_GLOB", "glob 文件名过滤表达式不能为空");
+        }
+
+        String targetRel = (rawPath == null || rawPath.isBlank()) ? "." : rawPath.trim();
+        Path realRoot = toRealRoot(projectRoot);
+        Path searchDir = sandbox.resolveFileOrDir(realRoot, targetRel);
+        if (!Files.isDirectory(searchDir)) {
+            throw AppException.badRequest("NOT_A_DIRECTORY", "目标路径不是目录: " + targetRel);
+        }
+        String searchDirRel = realRoot.equals(searchDir)
+                ? "."
+                : realRoot.relativize(searchDir).toString().replace('\\', '/');
+
+        List<String> cmd = new ArrayList<>();
+        cmd.add(rgBinary);
+        cmd.add("--files");
+        for (String ignoredGlob : RG_IGNORED_GLOBS) {
+            cmd.add("--glob");
+            cmd.add(ignoredGlob);
+        }
+        cmd.add("--glob=" + sanitizedGlob);
+        cmd.add("--");
+        cmd.add(searchDirRel);
+
+        ProcessBuilder pb = new ProcessBuilder(cmd);
+        pb.directory(realRoot.toFile());
+        pb.redirectErrorStream(true);
+
+        Process process;
+        try {
+            process = pb.start();
+        } catch (IOException ex) {
+            return "find_files 不可用：" + ex.getMessage();
+        }
+
+        CompletableFuture<List<String>> readerFuture = CompletableFuture.supplyAsync(() -> {
+            List<String> rawLines = new ArrayList<>();
+            try (BufferedReader reader = new BufferedReader(
+                    new InputStreamReader(process.getInputStream(), StandardCharsets.UTF_8))) {
+                String line;
+                while ((line = reader.readLine()) != null) {
+                    if (rawLines.size() < 2000) {
+                        rawLines.add(line);
+                    }
+                }
+            } catch (IOException ignored) {
+            }
+            return rawLines;
+        });
+
+        boolean finished;
+        try {
+            finished = process.waitFor(searchTimeoutSeconds, TimeUnit.SECONDS);
+        } catch (InterruptedException ex) {
+            Thread.currentThread().interrupt();
+            process.destroyForcibly();
+            return "find_files 执行被中断";
+        }
+        if (!finished) {
+            process.destroyForcibly();
+            return "find_files 执行超时（超过 " + searchTimeoutSeconds + " 秒），请缩小目录或过滤条件";
+        }
+
+        List<String> rawOutput;
+        try {
+            rawOutput = readerFuture.get(2, TimeUnit.SECONDS);
+        } catch (Exception ex) {
+            rawOutput = List.of();
+        }
+
+        int exitCode = process.exitValue();
+        List<String> files = new ArrayList<>();
+        List<String> errLines = new ArrayList<>();
+        for (String rawLine : rawOutput) {
+            String normalized = normalizeMatchPath(rawLine);
+            if (normalized.isEmpty()) {
+                continue;
+            }
+            if (normalized.startsWith("rg:") || exitCode > 1) {
+                errLines.add(rawLine);
+                continue;
+            }
+            if (sandbox.isSensitiveRelativePath(Path.of(normalized))) {
+                continue;
+            }
+            files.add(normalized);
+            if (files.size() >= MAX_FIND_FILES) {
+                break;
+            }
+        }
+
+        if (files.isEmpty()) {
+            if (exitCode > 1 && !errLines.isEmpty()) {
+                return "find_files 检索参数错误：" + String.join(" ", errLines);
+            }
+            return "未找到匹配文件（glob=" + sanitizedGlob + ", path=" + searchDirRel + "）";
+        }
+
+        StringBuilder sb = new StringBuilder();
+        for (String file : files) {
+            sb.append(file).append("\n");
+        }
+        if (files.size() >= MAX_FIND_FILES) {
+            sb.append("... (结果已达上限 ").append(MAX_FIND_FILES).append(" 个文件，建议缩小路径或 glob 范围)");
+        }
+        return sb.toString().trim();
+    }
+
+    public String gitLog(Path projectRoot, String rawPath, Integer rawLimit) {
+        Path realRoot = toRealRoot(projectRoot);
+        int limit = rawLimit == null ? DEFAULT_GIT_LOG_LIMIT : Math.max(1, Math.min(MAX_GIT_LOG_LIMIT, rawLimit));
+
+        Path resolvedTarget = null;
+        if (rawPath != null && !rawPath.isBlank()) {
+            resolvedTarget = sandbox.resolveFileOrDir(realRoot, rawPath.trim());
+        }
+
+        Path probeDir = resolvedTarget == null
+                ? realRoot
+                : (Files.isDirectory(resolvedTarget) ? resolvedTarget : resolvedTarget.getParent());
+        Path gitWorkTree = findNearestGitWorkTree(realRoot, probeDir);
+        if (gitWorkTree == null) {
+            return "当前工程不是 Git 仓库或暂无提交历史";
+        }
+
+        String repoRelPath = null;
+        if (resolvedTarget != null && !resolvedTarget.equals(gitWorkTree)) {
+            repoRelPath = gitWorkTree.relativize(resolvedTarget).toString().replace('\\', '/');
+        }
+
+        try (Git git = Git.open(gitWorkTree.toFile())) {
+            var logCmd = git.log().setMaxCount(limit);
+            if (repoRelPath != null && !repoRelPath.isEmpty()) {
+                logCmd.addPath(repoRelPath);
+            }
+            List<String> lines = new ArrayList<>();
+            for (RevCommit commit : logCmd.call()) {
+                String sha = commit.abbreviate(7).name();
+                Instant committedAt = commit.getAuthorIdent() != null
+                        ? commit.getAuthorIdent().getWhenAsInstant()
+                        : Instant.ofEpochSecond(commit.getCommitTime());
+                String dateStr = GIT_DATE_FMT.format(committedAt.atZone(ZoneOffset.UTC).toLocalDate());
+                String author = commit.getAuthorIdent() != null && commit.getAuthorIdent().getName() != null
+                        ? commit.getAuthorIdent().getName()
+                        : "-";
+                String msg = commit.getShortMessage() != null ? commit.getShortMessage().trim() : "";
+                if (msg.length() > MAX_LINE_PREVIEW_CHARS) {
+                    msg = msg.substring(0, MAX_LINE_PREVIEW_CHARS) + "...";
+                }
+                lines.add(sha + " " + dateStr + " " + author + " - " + msg);
+            }
+            if (lines.isEmpty()) {
+                return repoRelPath != null
+                        ? "未找到路径的 Git 提交记录（path=" + repoRelPath + "）"
+                        : "当前 Git 仓库暂无提交记录";
+            }
+            return String.join("\n", lines);
+        } catch (NoHeadException ex) {
+            return "当前 Git 仓库暂无提交记录";
+        } catch (Exception ex) {
+            return "读取 Git 提交记录失败：" + ex.getMessage();
+        }
+    }
+
+    private Path findNearestGitWorkTree(Path realRoot, Path startDir) {
+        Path cur = startDir != null ? startDir.toAbsolutePath().normalize() : realRoot;
+        while (cur != null && cur.startsWith(realRoot)) {
+            if (Files.exists(cur.resolve(".git"))) {
+                return cur;
+            }
+            if (cur.equals(realRoot)) {
+                break;
+            }
+            cur = cur.getParent();
+        }
+        return null;
+    }
+
+    private String validateGlob(String glob) {
+        if (glob == null || glob.isBlank()) {
+            return null;
+        }
+        String trimmedGlob = glob.trim();
+        if (trimmedGlob.indexOf('\0') >= 0
+                || trimmedGlob.indexOf('\n') >= 0
+                || trimmedGlob.indexOf('\r') >= 0
+                || trimmedGlob.contains("..")) {
+            throw AppException.badRequest("INVALID_GLOB", "glob 过滤表达式包含非法字符");
+        }
+        return trimmedGlob;
     }
 
     private String normalizeMatchPath(String raw) {

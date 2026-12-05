@@ -24,6 +24,10 @@ describe('llmForm validation and payload builder', () => {
 
     form.protocol = 'gemini';
     expect(validateLlmForm(form, false)).toEqual({});
+    expect(form.maxTokens).toBe(16384);
+
+    form.maxTokens = null;
+    expect(validateLlmForm(form, false)).toEqual({});
   });
 
   it('rejects non-http baseUrl and out-of-range temperature/maxTokens', () => {

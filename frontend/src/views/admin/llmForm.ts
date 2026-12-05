@@ -54,7 +54,7 @@ export function createEmptyLlmForm(): LlmFormState {
     apiKey: '',
     modelName: '',
     temperature: 0.2,
-    maxTokens: 4096,
+    maxTokens: 16384,
     enabled: true,
     isDefault: false
   };

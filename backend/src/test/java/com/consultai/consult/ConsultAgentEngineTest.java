@@ -92,7 +92,7 @@ class ConsultAgentEngineTest {
                     public void onDelta(String text) {}
                 });
         assertThat(requests).hasSize(2);
-        assertThat(requests.getFirst().toolSpecifications()).hasSize(6);
+        assertThat(requests.getFirst().toolSpecifications()).hasSize(10);
         assertThat(requests.getLast().toolSpecifications()).isNullOrEmpty();
         assertThat(requests.getLast().messages().toString()).contains("public class Main", "sender.consume", "工具执行失败");
         assertThat(result.citations()).extracting(FileCitation::projectId).containsExactly(producer.id(), consumer.id());
@@ -274,7 +274,7 @@ class ConsultAgentEngineTest {
                 }
         );
 
-        assertThat(toolSpecCountsPerTurn).containsExactlyElementsOf(projectLimit == null ? List.of(3, 3, 0) : List.of(3, 3, 3, 0));
+        assertThat(toolSpecCountsPerTurn).containsExactlyElementsOf(projectLimit == null ? List.of(5, 5, 0) : List.of(5, 5, 5, 0));
         assertThat(result.answerText()).contains("已达轮次上限");
     }
 
@@ -336,5 +336,52 @@ class ConsultAgentEngineTest {
         assertThat(uiDraft.toString()).isEqualTo("最终结论：程序入口位于 Main。");
         assertThat(result.answerText()).isEqualTo("最终结论：程序入口位于 Main。");
         assertThat(result.toolTrace()).extracting(ToolTraceItem::tool).contains("thought", "read_file");
+    }
+
+    @Test
+    void deduplicatesIdenticalToolCallsAndSupportsFindFilesAndGitLog() {
+        AppProperties props = new AppProperties();
+        props.setAgentMaxIterations(5);
+        ConsultAgentEngine engine = new ConsultAgentEngine(toolExecutor, pruner, callLogRepository, new ObjectMapper(), props);
+
+        List<ChatRequest> requests = new ArrayList<>();
+        StreamingChatModel model = new StreamingChatModel() {
+            @Override
+            public void chat(ChatRequest request, StreamingChatResponseHandler handler) {
+                int t = requests.size() + 1;
+                requests.add(request);
+                if (t == 1) {
+                    ToolExecutionRequest findReq = ToolExecutionRequest.builder()
+                            .id("f1").name("find_files").arguments("{\"glob\":\"*.java\"}").build();
+                    ToolExecutionRequest gitReq = ToolExecutionRequest.builder()
+                            .id("g1").name("git_log").arguments("{\"limit\":5}").build();
+                    handler.onCompleteResponse(ChatResponse.builder()
+                            .aiMessage(AiMessage.from(List.of(findReq, gitReq))).build());
+                } else if (t == 2) {
+                    ToolExecutionRequest dupFindReq = ToolExecutionRequest.builder()
+                            .id("f2").name("find_files").arguments("{\"glob\":\"*.java\"}").build();
+                    handler.onCompleteResponse(ChatResponse.builder()
+                            .aiMessage(AiMessage.from(List.of(dupFindReq))).build());
+                } else {
+                    handler.onPartialResponse("完成定位。");
+                    handler.onCompleteResponse(ChatResponse.builder()
+                            .aiMessage(AiMessage.from("完成定位。")).build());
+                }
+            }
+        };
+
+        var result = engine.run(
+                model, projectRoot, "demo", null, List.of(), "查找文件",
+                askCtx, new AtomicBoolean(false),
+                new ConsultAgentEngine.AgentEventListener() {
+                    @Override public void onToolEvent(ToolTraceItem item) {}
+                    @Override public void onDelta(String text) {}
+                }
+        );
+
+        assertThat(result.answerText()).isEqualTo("完成定位。");
+        assertThat(result.toolTrace()).hasSize(3);
+        assertThat(result.toolTrace().get(2).resultSummary()).isEqualTo("已跳过重复查询");
+        assertThat(requests.getLast().messages().toString()).contains("src/Main.java").contains("本轮已执行过相同的只读查询");
     }
 }
