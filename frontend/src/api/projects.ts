@@ -5,6 +5,11 @@ export type ProjectStatus = 'PREPARING' | 'READY' | 'FAILED';
 export type OverviewStatus = 'PENDING' | 'ANALYZING' | 'READY' | 'FAILED';
 export type CitationVisibility = 'ADMIN_ONLY' | 'ALL';
 
+export interface QuickPromptItem {
+  title: string;
+  prompt: string;
+}
+
 export interface AdminProjectItem {
   id: string;
   name: string;
@@ -24,6 +29,8 @@ export interface AdminProjectItem {
   systemPrompt: string | null;
   agentMaxIterations: number | null;
   citationVisibility: CitationVisibility;
+  knowledgeNotes: string | null;
+  quickPrompts: QuickPromptItem[];
   createdAt: string;
   updatedAt: string;
 }
@@ -34,6 +41,7 @@ export interface UserProjectItem {
   description: string | null;
   overviewStatus: OverviewStatus;
   canViewCode: boolean;
+  quickPrompts: QuickPromptItem[];
   updatedAt: string;
 }
 
@@ -51,6 +59,8 @@ export interface CreateDirProjectPayload {
   systemPrompt?: string | null;
   agentMaxIterations?: number | null;
   citationVisibility?: CitationVisibility;
+  knowledgeNotes?: string | null;
+  quickPrompts?: QuickPromptItem[];
 }
 
 export interface CreateGitProjectPayload {
@@ -66,6 +76,8 @@ export interface CreateGitProjectPayload {
   systemPrompt?: string | null;
   agentMaxIterations?: number | null;
   citationVisibility?: CitationVisibility;
+  knowledgeNotes?: string | null;
+  quickPrompts?: QuickPromptItem[];
 }
 
 export interface UpdateProjectPayload {
@@ -81,6 +93,8 @@ export interface UpdateProjectPayload {
   systemPrompt?: string | null;
   agentMaxIterations?: number | null;
   citationVisibility?: CitationVisibility;
+  knowledgeNotes?: string | null;
+  quickPrompts?: QuickPromptItem[];
 }
 
 export async function listAdminProjectsApi(): Promise<AdminProjectItem[]> {

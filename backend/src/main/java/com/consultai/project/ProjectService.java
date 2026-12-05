@@ -28,6 +28,10 @@ public class ProjectService {
 
     private static final long MAX_ZIP_UPLOAD_BYTES = 200L * 1024L * 1024L;
     private static final int MAX_SYSTEM_PROMPT_CHARS = 8000;
+    private static final int MAX_KNOWLEDGE_NOTES_CHARS = 16_000;
+    private static final int MAX_QUICK_PROMPTS = 8;
+    private static final int MAX_QUICK_PROMPT_TITLE_CHARS = 40;
+    private static final int MAX_QUICK_PROMPT_BODY_CHARS = 2_000;
 
     private final ProjectRepository projectRepository;
     private final ProjectPathSandbox sandbox;
@@ -90,6 +94,8 @@ public class ProjectService {
         validateOptionalModelBinding(req.llmConfigId());
         String systemPrompt = normalizeSystemPrompt(req.systemPrompt());
         String citationVisibility = normalizeCitationVisibility(req.citationVisibility(), ProjectEntity.CITATION_ADMIN_ONLY);
+        String knowledgeNotes = normalizeKnowledgeNotes(req.knowledgeNotes());
+        List<QuickPromptItem> quickPrompts = normalizeQuickPrompts(req.quickPrompts(), List.of());
 
         Path resolvedDir = sandbox.resolveHostSubDirectory(effectiveHostDirRoot(), req.subPath());
         OffsetDateTime now = OffsetDateTime.now(ZoneOffset.UTC);
@@ -116,7 +122,9 @@ public class ProjectService {
                 now,
                 now,
                 req.agentMaxIterations(),
-                Map.of()
+                Map.of(),
+                knowledgeNotes,
+                quickPrompts
         );
         projectRepository.insert(entity);
         asyncWorker.runOverviewAsync(id, resolvedDir, null);
@@ -130,6 +138,8 @@ public class ProjectService {
         GitUrlValidator.validateHttpGitUrl(req.gitUrl());
         String systemPrompt = normalizeSystemPrompt(req.systemPrompt());
         String citationVisibility = normalizeCitationVisibility(req.citationVisibility(), ProjectEntity.CITATION_ADMIN_ONLY);
+        String knowledgeNotes = normalizeKnowledgeNotes(req.knowledgeNotes());
+        List<QuickPromptItem> quickPrompts = normalizeQuickPrompts(req.quickPrompts(), List.of());
 
         Map<String, String> branches = normalizeSubmoduleBranches(req.submoduleBranches());
         boolean initSubmodules = req.initSubmodules() == null || req.initSubmodules();
@@ -163,7 +173,9 @@ public class ProjectService {
                 now,
                 now,
                 req.agentMaxIterations(),
-                branches
+                branches,
+                knowledgeNotes,
+                quickPrompts
         );
         projectRepository.insert(entity);
         asyncWorker.runGitCloneAsync(
@@ -188,11 +200,26 @@ public class ProjectService {
             Integer agentMaxIterations,
             MultipartFile file
     ) {
+        return createZipProject(name, description, llmConfigId, systemPrompt, citationVisibility,
+                agentMaxIterations, null, file);
+    }
+
+    public AdminProjectDto createZipProject(
+            String name,
+            String description,
+            UUID llmConfigId,
+            String systemPrompt,
+            String citationVisibility,
+            Integer agentMaxIterations,
+            String knowledgeNotes,
+            MultipartFile file
+    ) {
         String trimmedName = normalizeName(name);
         ensureUniqueActiveName(trimmedName, null);
         validateOptionalModelBinding(llmConfigId);
         String normalizedPrompt = normalizeSystemPrompt(systemPrompt);
         String normalizedVisibility = normalizeCitationVisibility(citationVisibility, ProjectEntity.CITATION_ADMIN_ONLY);
+        String normalizedKnowledge = normalizeKnowledgeNotes(knowledgeNotes);
         if (agentMaxIterations != null && agentMaxIterations < 1) {
             throw AppException.badRequest("INVALID_ITERATION_LIMIT", "检索轮数必须为正整数");
         }
@@ -226,7 +253,9 @@ public class ProjectService {
                 now,
                 now,
                 agentMaxIterations,
-                Map.of()
+                Map.of(),
+                normalizedKnowledge,
+                List.of()
         );
         projectRepository.insert(entity);
         asyncWorker.runOverviewAsync(id, targetDir, null);
@@ -240,6 +269,8 @@ public class ProjectService {
         validateOptionalModelBinding(req.llmConfigId());
         String nextPrompt = normalizeSystemPrompt(req.systemPrompt());
         String nextVisibility = normalizeCitationVisibility(req.citationVisibility(), existing.citationVisibility());
+        String nextKnowledge = normalizeKnowledgeNotes(req.knowledgeNotes());
+        List<QuickPromptItem> nextQuickPrompts = normalizeQuickPrompts(req.quickPrompts(), existing.quickPrompts());
 
         Map<String, String> nextSubmoduleBranches = req.submoduleBranches() == null
                 ? existing.submoduleBranches() : normalizeSubmoduleBranches(req.submoduleBranches());
@@ -276,7 +307,9 @@ public class ProjectService {
                 nextPrompt,
                 nextVisibility,
                 req.agentMaxIterations(),
-                nextSubmoduleBranches
+                nextSubmoduleBranches,
+                nextKnowledge,
+                nextQuickPrompts
         );
         return requireActiveProject(id).toAdminDto();
     }
@@ -453,6 +486,54 @@ public class ProjectService {
             );
         }
         return trimmed;
+    }
+
+    private String normalizeKnowledgeNotes(String raw) {
+        if (raw == null || raw.isBlank()) {
+            return null;
+        }
+        String trimmed = raw.trim();
+        if (trimmed.length() > MAX_KNOWLEDGE_NOTES_CHARS) {
+            throw AppException.badRequest(
+                    "INVALID_KNOWLEDGE_NOTES",
+                    "工程补充知识不能超过 " + MAX_KNOWLEDGE_NOTES_CHARS + " 个字符"
+            );
+        }
+        return trimmed;
+    }
+
+    private List<QuickPromptItem> normalizeQuickPrompts(List<QuickPromptItem> raw, List<QuickPromptItem> fallback) {
+        if (raw == null) {
+            return fallback != null ? fallback : List.of();
+        }
+        if (raw.size() > MAX_QUICK_PROMPTS) {
+            throw AppException.badRequest(
+                    "INVALID_QUICK_PROMPTS",
+                    "快捷提问模板最多配置 " + MAX_QUICK_PROMPTS + " 条"
+            );
+        }
+        List<QuickPromptItem> clean = new java.util.ArrayList<>(raw.size());
+        for (QuickPromptItem item : raw) {
+            if (item == null) {
+                throw AppException.badRequest("INVALID_QUICK_PROMPTS", "快捷提问项不能为空");
+            }
+            String title = item.title() == null ? "" : item.title().trim();
+            String prompt = item.prompt() == null ? "" : item.prompt().trim();
+            if (title.isEmpty() || title.length() > MAX_QUICK_PROMPT_TITLE_CHARS) {
+                throw AppException.badRequest(
+                        "INVALID_QUICK_PROMPTS",
+                        "快捷提问标题不能为空且不能超过 " + MAX_QUICK_PROMPT_TITLE_CHARS + " 个字符"
+                );
+            }
+            if (prompt.isEmpty() || prompt.length() > MAX_QUICK_PROMPT_BODY_CHARS) {
+                throw AppException.badRequest(
+                        "INVALID_QUICK_PROMPTS",
+                        "快捷提问内容不能为空且不能超过 " + MAX_QUICK_PROMPT_BODY_CHARS + " 个字符"
+                );
+            }
+            clean.add(new QuickPromptItem(title, prompt));
+        }
+        return List.copyOf(clean);
     }
 
     private String normalizeCitationVisibility(String raw, String fallback) {

@@ -133,6 +133,28 @@ public class ConsultService {
         conversationRepository.deleteByIdAndUser(conversationId, userId);
     }
 
+    public ConversationDto renameConversation(AuthenticatedUser user, UUID conversationId, String rawTitle) {
+        ConversationEntity existing = requireOwnedConversation(user.id(), conversationId);
+        if (rawTitle == null || rawTitle.isBlank()) {
+            throw AppException.badRequest("INVALID_TITLE", "会话标题不能为空");
+        }
+        String trimmed = rawTitle.trim();
+        if (trimmed.length() > 128) {
+            throw AppException.badRequest("INVALID_TITLE", "会话标题不能超过 128 个字符");
+        }
+        conversationRepository.updateTitle(conversationId, trimmed);
+        return new ConversationDto(
+                existing.id(),
+                existing.projectId(),
+                existing.projectName(),
+                existing.projectDeleted(),
+                ProjectEntity.allowsCodeLocations(existing.projectCitationVisibility(), roleOf(user)),
+                trimmed,
+                existing.createdAt(),
+                existing.relatedProjectIds()
+        );
+    }
+
     public List<MessageDto> listMessages(AuthenticatedUser user, UUID conversationId) {
         ConversationEntity conv = requireOwnedConversation(user.id(), conversationId);
         boolean canViewCode = ProjectEntity.allowsCodeLocations(conv.projectCitationVisibility(), roleOf(user));
@@ -407,7 +429,8 @@ public class ConsultService {
                     ? agentEngine.continueAnswer(model, project.name(), project.systemPrompt(), canViewCode, history,
                             history.getLast(), ctx, activeStream.cancelled, listener)
                     : agentEngine.run(model, Path.of(project.rootPath()), project.name(), project.overviewText(),
-                            project.systemPrompt(), canViewCode, history, question, ctx, activeStream.cancelled, listener);
+                            project.systemPrompt(), collectScopeKnowledge(scope), canViewCode, history, question, ctx,
+                            activeStream.cancelled, listener);
 
             String finish = activeStream.cancelled.get() || result.cancelled() ? "CANCELLED" : result.finishReason();
             if (!continuation) {
@@ -502,6 +525,25 @@ public class ConsultService {
             throw AppException.badRequest("PROJECT_NOT_READY", project.name() + " 尚未就绪（status=" + project.status() + "）");
         }
         return project;
+    }
+
+    private String collectScopeKnowledge(List<ProjectEntity> scope) {
+        if (scope == null || scope.isEmpty()) {
+            return null;
+        }
+        if (scope.size() == 1) {
+            return scope.getFirst().knowledgeNotes();
+        }
+        StringBuilder sb = new StringBuilder();
+        for (ProjectEntity member : scope) {
+            if (member.knowledgeNotes() != null && !member.knowledgeNotes().isBlank()) {
+                if (!sb.isEmpty()) {
+                    sb.append("\n\n");
+                }
+                sb.append("### 【").append(member.name()).append("】\n").append(member.knowledgeNotes().trim());
+            }
+        }
+        return sb.isEmpty() ? null : sb.toString();
     }
 
     private String roleOf(AuthenticatedUser user) {

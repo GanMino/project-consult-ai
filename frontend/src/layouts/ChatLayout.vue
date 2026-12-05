@@ -59,6 +59,16 @@
           </button>
           <button
             type="button"
+            class="conv-rename-btn"
+            aria-label="重命名会话"
+            title="重命名会话"
+            :disabled="runs.has(conv.id)"
+            @click.stop="handleRenameConversation(conv)"
+          >
+            ✎
+          </button>
+          <button
+            type="button"
             class="conv-del-btn"
             aria-label="删除会话"
             title="删除会话"
@@ -125,9 +135,18 @@
             工程已移除 · 只读
           </span>
         </div>
-        <span :class="['sk-badge', streaming ? 'is-running' : 'is-ok']">
-          {{ streaming ? 'Agent 探索生成中' : `已登录 · ${authStore.user?.username ?? ''}` }}
-        </span>
+        <div class="topbar-right">
+          <el-button
+            v-if="activeConversation && messages.length > 0 && !streaming"
+            size="small"
+            @click="handleExportMarkdown"
+          >
+            导出 MD
+          </el-button>
+          <span :class="['sk-badge', streaming ? 'is-running' : 'is-ok']">
+            {{ streaming ? 'Agent 探索生成中' : `已登录 · ${authStore.user?.username ?? ''}` }}
+          </span>
+        </div>
       </header>
 
       <section ref="streamContainerRef" class="chat-stream" @scroll="onStreamScroll">
@@ -139,6 +158,19 @@
             <p>
               围绕已接入的源码工程提问业务流程、接口逻辑与架构设计，系统将基于真实源码给出简洁、清晰的回答。
             </p>
+            <div v-if="selectedProject?.quickPrompts?.length" class="quick-prompts-grid">
+              <button
+                v-for="(item, idx) in selectedProject.quickPrompts"
+                :key="`${item.title}-${idx}`"
+                type="button"
+                class="quick-prompt-card"
+                :disabled="!canCompose || streaming"
+                @click="useQuickPrompt(item.prompt, $event)"
+              >
+                <div class="qp-card-title">{{ item.title }}</div>
+                <div class="qp-card-body">{{ item.prompt }}</div>
+              </button>
+            </div>
           </div>
 
           <template v-for="(msg, index) in messages" :key="msg.id">
@@ -152,14 +184,24 @@
             <article v-else class="msg-assistant sk-panel-sm" :id="'msg-' + msg.id" tabindex="-1">
               <div class="assistant-head">
                 <span class="assistant-label">AI 回答</span>
-                <button
-                  v-if="parsedMessage(msg).answer && !(streaming && index === messages.length - 1)"
-                  type="button"
-                  class="assistant-copy-btn"
-                  @click="copyAnswerText(parsedMessage(msg).answer, $event)"
-                >
-                  复制回答
-                </button>
+                <div class="assistant-actions">
+                  <button
+                    v-if="index === messages.length - 1 && !streaming && canCompose && !activeConversation?.projectDeleted"
+                    type="button"
+                    class="assistant-copy-btn"
+                    @click="handleRegenerate(index, $event)"
+                  >
+                    重新提问
+                  </button>
+                  <button
+                    v-if="parsedMessage(msg).answer && !(streaming && index === messages.length - 1)"
+                    type="button"
+                    class="assistant-copy-btn"
+                    @click="copyAnswerText(parsedMessage(msg).answer, $event)"
+                  >
+                    复制回答
+                  </button>
+                </div>
               </div>
 
               <div v-if="visibleRun && index === messages.length - 1" class="run-status" role="status">
@@ -325,6 +367,7 @@ import {
   deleteConversationApi,
   listConversationsApi,
   listMessagesApi,
+  renameConversationApi,
   streamAskApi,
   continueAnswerApi, getRunApi, type RunSnapshot, type StreamAskCallbacks,
   type ConversationItem,
@@ -345,6 +388,7 @@ import ToolTraceTimeline from '@/components/ToolTraceTimeline.vue';
 import { useComposerDrafts } from '@/stores/composerDrafts';
 import { useAuthStore } from '@/stores/auth';
 import { useUiStore } from '@/stores/ui';
+import { downloadMarkdownFile, exportConversationMarkdown } from '@/utils/markdownExport';
 import { sakugaFx } from '@/utils/sakuga-fx';
 import { splitThinkContent, type ParsedAssistantOutput } from '@/utils/thoughtParser';
 
@@ -741,6 +785,62 @@ async function handleNewConversation(): Promise<string | undefined> {
   } finally {
     creating.value = false;
   }
+}
+
+async function handleRenameConversation(conv: ConversationItem): Promise<void> {
+  try {
+    const { value } = await ElMessageBox.prompt('请输入新的会话名称', '重命名会话', {
+      confirmButtonText: '保存',
+      cancelButtonText: '取消',
+      inputValue: conv.title,
+      inputValidator: (v: string) => {
+        const trimmed = (v ?? '').trim();
+        if (!trimmed) return '会话标题不能为空';
+        if (trimmed.length > 128) return '会话标题不能超过 128 个字符';
+        return true;
+      }
+    });
+    const updated = await renameConversationApi(conv.id, value.trim());
+    conv.title = updated.title;
+    ElMessage.success('会话名称已更新');
+  } catch (err) {
+    if (err !== 'cancel' && err !== 'close') {
+      ElMessage.error(extractErrorMessage(err, '重命名会话失败'));
+    }
+  }
+}
+
+function handleExportMarkdown(): void {
+  if (!activeConversation.value || messages.value.length === 0) return;
+  const md = exportConversationMarkdown(activeConversation.value, messages.value, canViewCodeForActive.value);
+  downloadMarkdownFile(activeConversation.value.title || activeConversation.value.projectName, md);
+  ElMessage.success('已导出 Markdown');
+}
+
+async function useQuickPrompt(prompt: string, event?: MouseEvent): Promise<void> {
+  if (!prompt.trim() || !canCompose.value || streaming.value) return;
+  draft.value = prompt;
+  await handleSend(event);
+}
+
+async function handleRegenerate(assistantIndex: number, event?: MouseEvent): Promise<void> {
+  if (!canCompose.value || streaming.value || activeConversation.value?.projectDeleted) return;
+  let prevUser: MessageItem | null = null;
+  for (let i = assistantIndex - 1; i >= 0; i--) {
+    if (messages.value[i].role === 'user') {
+      prevUser = messages.value[i];
+      break;
+    }
+  }
+  if (!prevUser || !prevUser.content?.trim()) return;
+  if (prevUser.attachments && prevUser.attachments.length > 0) {
+    draft.value = prevUser.content;
+    ElMessage.info('原提问包含附件，已回填文本，请按需重新添加附件后发送');
+    void nextTick(() => streamContainerRef.value?.closest('main')?.querySelector('textarea')?.focus());
+    return;
+  }
+  draft.value = prevUser.content;
+  await handleSend(event);
 }
 
 async function handleDeleteConversation(conv: ConversationItem): Promise<void> {
@@ -1145,6 +1245,7 @@ onUnmounted(() => {
   font-size: 10px;
 }
 
+.conv-rename-btn,
 .conv-del-btn {
   border: 0;
   background: transparent;
@@ -1154,6 +1255,12 @@ onUnmounted(() => {
   padding: 2px 5px;
   border-radius: 6px;
   opacity: 0.7;
+}
+
+.conv-rename-btn:hover {
+  opacity: 1;
+  color: var(--sk-ink);
+  background: var(--sk-chip);
 }
 
 .conv-del-btn:hover {
@@ -1233,6 +1340,13 @@ onUnmounted(() => {
   min-width: 0;
 }
 
+.topbar-right {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
 .topbar-title {
   font-size: 16.5px;
   overflow: hidden;
@@ -1270,6 +1384,52 @@ onUnmounted(() => {
   color: var(--muted);
 }
 
+.quick-prompts-grid {
+  margin-top: 16px;
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
+  gap: 10px;
+}
+
+.quick-prompt-card {
+  text-align: left;
+  padding: 12px 14px;
+  border-radius: 10px;
+  border: 1.5px solid var(--sk-ink);
+  background: var(--panel-alt);
+  color: var(--sk-ink);
+  font: inherit;
+  cursor: pointer;
+  box-shadow: 2px 2px 0 var(--sk-soft);
+  transition: transform 0.12s var(--sk-ease), background-color 0.12s ease;
+}
+
+.quick-prompt-card:hover:not(:disabled) {
+  transform: translate(-1px, -1px);
+  background: var(--sk-chip);
+}
+
+.quick-prompt-card:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.qp-card-title {
+  font-size: 13px;
+  font-weight: 800;
+  margin-bottom: 4px;
+}
+
+.qp-card-body {
+  font-size: 12px;
+  color: var(--muted);
+  line-height: 1.45;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
 .msg-user-wrap {
   display: flex;
   justify-content: flex-end;
@@ -1304,6 +1464,12 @@ onUnmounted(() => {
   font-weight: 800;
   letter-spacing: 0.4px;
   color: var(--muted);
+}
+
+.assistant-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
 }
 
 .assistant-copy-btn {

@@ -72,7 +72,11 @@ class ProjectControllersTest {
 
         UUID projectId = UUID.randomUUID();
         when(projectService.listReadyUserProjects("USER")).thenReturn(List.of(
-                new UserProjectDto(projectId, "Demo App", "Java service", "READY", false, OffsetDateTime.now(ZoneOffset.UTC))
+                new UserProjectDto(
+                        projectId, "Demo App", "Java service", "READY", false,
+                        OffsetDateTime.now(ZoneOffset.UTC),
+                        List.of(new QuickPromptItem("鉴权流程", "说明登录鉴权过程"))
+                )
         ));
 
         mockMvc.perform(get("/api/projects")
@@ -81,9 +85,11 @@ class ProjectControllersTest {
                 .andExpect(jsonPath("$[0].id").value(projectId.toString()))
                 .andExpect(jsonPath("$[0].name").value("Demo App"))
                 .andExpect(jsonPath("$[0].canViewCode").value(false))
+                .andExpect(jsonPath("$[0].quickPrompts[0].title").value("鉴权流程"))
                 .andExpect(content().string(not(containsString("rootPath"))))
                 .andExpect(content().string(not(containsString("sourceRef"))))
                 .andExpect(content().string(not(containsString("systemPrompt"))))
+                .andExpect(content().string(not(containsString("knowledgeNotes"))))
                 .andExpect(content().string(not(containsString("gitCredential"))));
     }
 

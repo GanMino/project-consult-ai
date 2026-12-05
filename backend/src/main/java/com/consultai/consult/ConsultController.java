@@ -13,6 +13,7 @@ import org.springframework.http.MediaType;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PatchMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
@@ -63,6 +64,15 @@ public class ConsultController {
     ) {
         consultService.deleteConversation(user.id(), id);
         return Map.of("message", "会话已删除");
+    }
+
+    @PatchMapping("/{id}")
+    public ConversationDto renameConversation(
+            @AuthenticationPrincipal AuthenticatedUser user,
+            @PathVariable UUID id,
+            @Valid @RequestBody RenameConversationRequest request
+    ) {
+        return consultService.renameConversation(user, id, request.title());
     }
 
     @GetMapping("/{id}/messages")

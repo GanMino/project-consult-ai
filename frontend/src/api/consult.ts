@@ -74,6 +74,11 @@ export async function deleteConversationApi(id: string): Promise<void> {
   await http.delete(`/conversations/${id}`);
 }
 
+export async function renameConversationApi(id: string, title: string): Promise<ConversationItem> {
+  const { data } = await http.patch<ConversationItem>(`/conversations/${id}`, { title });
+  return data;
+}
+
 export async function listMessagesApi(conversationId: string): Promise<MessageItem[]> {
   const { data } = await http.get<MessageItem[]>(`/conversations/${conversationId}/messages`);
   return data;

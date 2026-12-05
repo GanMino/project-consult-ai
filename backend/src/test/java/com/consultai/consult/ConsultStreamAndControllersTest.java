@@ -57,6 +57,7 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.multipart;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.patch;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
@@ -172,6 +173,23 @@ class ConsultStreamAndControllersTest {
                 .andExpect(status().isBadRequest())
                 .andExpect(jsonPath("$.code").value("INVALID_ATTACHMENT"))
                 .andExpect(jsonPath("$.message").value(attachmentError));
+
+        when(consultService.renameConversation(any(AuthenticatedUser.class), eq(busyConv), eq("核心鉴权排查")))
+                .thenReturn(new ConversationDto(
+                        busyConv, UUID.randomUUID(), "Demo", false, false, "核心鉴权排查", OffsetDateTime.now(ZoneOffset.UTC)
+                ));
+        mockMvc.perform(patch("/api/conversations/" + busyConv)
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + token)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"title\":\"核心鉴权排查\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.title").value("核心鉴权排查"));
+
+        mockMvc.perform(patch("/api/conversations/" + busyConv)
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + token)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"title\":\"   \"}"))
+                .andExpect(status().isBadRequest());
     }
 
     @Test
@@ -251,9 +269,9 @@ class ConsultStreamAndControllersTest {
                 }
             };
             when(modelFactory.createStreamingChatModel(eq(cfg), eq("sk-12345678"), any())).thenReturn(dummyModel);
-            when(agentEngine.run(any(), any(), any(), any(), any(), eq(false), any(), any(), any(), any(), any()))
+            when(agentEngine.run(any(), any(), any(), any(), any(), any(), eq(false), any(), any(), any(), any(), any()))
                     .thenAnswer(inv -> {
-                        var events = inv.<ConsultAgentEngine.AgentEventListener>getArgument(10);
+                        var events = inv.<ConsultAgentEngine.AgentEventListener>getArgument(11);
                         events.onProgress(2, 25);
                         events.onToolEvent(new ToolTraceItem(1, "read_file", "private-path", "running", null));
                         events.onDelta("已读取");

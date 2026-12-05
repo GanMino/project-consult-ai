@@ -24,15 +24,26 @@ public class ConversationContextPruner {
     public static final int MAX_HISTORY_CHARS = 24_000;
     public static final int MAX_OVERVIEW_CHARS = 8_000;
     public static final int MAX_SYSTEM_PROMPT_CHARS = 8_000;
+    public static final int MAX_KNOWLEDGE_NOTES_CHARS = 12_000;
 
     public SystemMessage buildSystemPrompt(String projectName, String projectOverview) {
-        return buildSystemPrompt(projectName, projectOverview, null, true);
+        return buildSystemPrompt(projectName, projectOverview, null, null, true);
     }
 
     public SystemMessage buildSystemPrompt(
             String projectName,
             String projectOverview,
             String projectSystemPrompt,
+            boolean canViewCode
+    ) {
+        return buildSystemPrompt(projectName, projectOverview, projectSystemPrompt, null, canViewCode);
+    }
+
+    public SystemMessage buildSystemPrompt(
+            String projectName,
+            String projectOverview,
+            String projectSystemPrompt,
+            String knowledgeNotes,
             boolean canViewCode
     ) {
         StringBuilder sb = new StringBuilder();
@@ -59,6 +70,16 @@ public class ConversationContextPruner {
             }
             sb.append("## 工程全局输出约束（在遵守安全边界的前提下严格执行）\n")
                     .append(trimmedPrompt)
+                    .append("\n\n");
+        }
+
+        if (knowledgeNotes != null && !knowledgeNotes.isBlank()) {
+            String trimmedKnowledge = knowledgeNotes.trim();
+            if (trimmedKnowledge.length() > MAX_KNOWLEDGE_NOTES_CHARS) {
+                trimmedKnowledge = trimmedKnowledge.substring(0, MAX_KNOWLEDGE_NOTES_CHARS) + "\n...(工程补充知识已截断)";
+            }
+            sb.append("## 工程补充业务与架构说明（管理员维护，优先参考）\n")
+                    .append(trimmedKnowledge)
                     .append("\n\n");
         }
 

@@ -21,6 +21,7 @@ import java.util.UUID;
 public class ProjectRepository {
 
     private static final TypeReference<Map<String, String>> BRANCH_MAP = new TypeReference<>() {};
+    private static final TypeReference<List<QuickPromptItem>> QUICK_PROMPTS_TYPE = new TypeReference<>() {};
     private final JdbcClient jdbcClient;
     private final ObjectMapper objectMapper;
 
@@ -35,7 +36,8 @@ public class ProjectRepository {
                                root_path, git_credential_enc, status, error_message,
                                overview_status, overview_text, overview_error, llm_config_id,
                                system_prompt, citation_visibility,
-                               deleted_at, created_at, updated_at, agent_max_iterations, submodule_branches
+                               deleted_at, created_at, updated_at, agent_max_iterations, submodule_branches,
+                               knowledge_notes, quick_prompts
                         FROM project
                         WHERE deleted_at IS NULL
                         ORDER BY created_at DESC
@@ -50,7 +52,8 @@ public class ProjectRepository {
                                root_path, git_credential_enc, status, error_message,
                                overview_status, overview_text, overview_error, llm_config_id,
                                system_prompt, citation_visibility,
-                               deleted_at, created_at, updated_at, agent_max_iterations, submodule_branches
+                               deleted_at, created_at, updated_at, agent_max_iterations, submodule_branches,
+                               knowledge_notes, quick_prompts
                         FROM project
                         WHERE deleted_at IS NULL AND status = 'READY'
                         ORDER BY name ASC
@@ -65,7 +68,8 @@ public class ProjectRepository {
                                root_path, git_credential_enc, status, error_message,
                                overview_status, overview_text, overview_error, llm_config_id,
                                system_prompt, citation_visibility,
-                               deleted_at, created_at, updated_at, agent_max_iterations, submodule_branches
+                               deleted_at, created_at, updated_at, agent_max_iterations, submodule_branches,
+                               knowledge_notes, quick_prompts
                         FROM project
                         WHERE id = ? AND deleted_at IS NULL
                         """)
@@ -80,7 +84,8 @@ public class ProjectRepository {
                                root_path, git_credential_enc, status, error_message,
                                overview_status, overview_text, overview_error, llm_config_id,
                                system_prompt, citation_visibility,
-                               deleted_at, created_at, updated_at, agent_max_iterations, submodule_branches
+                               deleted_at, created_at, updated_at, agent_max_iterations, submodule_branches,
+                               knowledge_notes, quick_prompts
                         FROM project
                         WHERE id = ?
                         """)
@@ -113,8 +118,9 @@ public class ProjectRepository {
                             root_path, git_credential_enc, status, error_message,
                             overview_status, overview_text, overview_error, llm_config_id,
                             system_prompt, citation_visibility,
-                            deleted_at, created_at, updated_at, agent_max_iterations, submodule_branches
-                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CAST(? AS jsonb))
+                            deleted_at, created_at, updated_at, agent_max_iterations, submodule_branches,
+                            knowledge_notes, quick_prompts
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CAST(? AS jsonb), ?, CAST(? AS jsonb))
                         """)
                 .param(entity.id())
                 .param(entity.name())
@@ -138,6 +144,8 @@ public class ProjectRepository {
                 .param(entity.updatedAt())
                 .param(entity.agentMaxIterations())
                 .param(encodeBranches(entity.submoduleBranches()))
+                .param(entity.knowledgeNotes())
+                .param(encodeQuickPrompts(entity.quickPrompts()))
                 .update();
     }
 
@@ -152,14 +160,17 @@ public class ProjectRepository {
             String systemPrompt,
             String citationVisibility,
             Integer agentMaxIterations,
-            Map<String, String> submoduleBranches
+            Map<String, String> submoduleBranches,
+            String knowledgeNotes,
+            List<QuickPromptItem> quickPrompts
     ) {
         jdbcClient.sql("""
                         UPDATE project
                         SET name = ?, description = ?, git_branch = ?, init_submodules = ?,
                             git_credential_enc = ?, llm_config_id = ?,
                             system_prompt = ?, citation_visibility = ?, agent_max_iterations = ?,
-                            submodule_branches = CAST(? AS jsonb), updated_at = NOW()
+                            submodule_branches = CAST(? AS jsonb),
+                            knowledge_notes = ?, quick_prompts = CAST(? AS jsonb), updated_at = NOW()
                         WHERE id = ? AND deleted_at IS NULL
                         """)
                 .param(name)
@@ -172,6 +183,8 @@ public class ProjectRepository {
                 .param(citationVisibility != null ? citationVisibility : ProjectEntity.CITATION_ADMIN_ONLY)
                 .param(agentMaxIterations)
                 .param(encodeBranches(submoduleBranches))
+                .param(knowledgeNotes)
+                .param(encodeQuickPrompts(quickPrompts))
                 .param(id)
                 .update();
     }
@@ -288,6 +301,26 @@ public class ProjectRepository {
         }
     }
 
+    private String encodeQuickPrompts(List<QuickPromptItem> prompts) {
+        try {
+            return objectMapper.writeValueAsString(prompts != null ? prompts : List.of());
+        } catch (JsonProcessingException ex) {
+            throw new IllegalStateException("保存快捷提问配置失败", ex);
+        }
+    }
+
+    private List<QuickPromptItem> decodeQuickPrompts(String json) {
+        if (json == null || json.isBlank()) {
+            return List.of();
+        }
+        try {
+            List<QuickPromptItem> parsed = objectMapper.readValue(json, QUICK_PROMPTS_TYPE);
+            return parsed != null ? parsed : List.of();
+        } catch (JsonProcessingException ex) {
+            return List.of();
+        }
+    }
+
     private ProjectEntity mapRow(ResultSet rs, int rowNum) throws SQLException {
         String rawVisibility = rs.getString("citation_visibility");
         return new ProjectEntity(
@@ -312,7 +345,9 @@ public class ProjectRepository {
                 rs.getObject("created_at", OffsetDateTime.class),
                 rs.getObject("updated_at", OffsetDateTime.class),
                 rs.getObject("agent_max_iterations", Integer.class),
-                decodeBranches(rs.getString("submodule_branches"))
+                decodeBranches(rs.getString("submodule_branches")),
+                rs.getString("knowledge_notes"),
+                decodeQuickPrompts(rs.getString("quick_prompts"))
         );
     }
 }

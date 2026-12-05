@@ -143,8 +143,28 @@ public class ConsultAgentEngine {
             AtomicBoolean cancelled,
             AgentEventListener listener
     ) {
+        return run(
+                model, projectRoot, projectName, projectOverview,
+                projectSystemPrompt, null, canViewCode, history, question, ctx, cancelled, listener
+        );
+    }
+
+    public AgentRunResult run(
+            StreamingChatModel model,
+            Path projectRoot,
+            String projectName,
+            String projectOverview,
+            String projectSystemPrompt,
+            String knowledgeNotes,
+            boolean canViewCode,
+            List<MessageEntity> history,
+            String question,
+            AskContext ctx,
+            AtomicBoolean cancelled,
+            AgentEventListener listener
+    ) {
         List<ChatMessage> messages = new ArrayList<>();
-        var prompt = pruner.buildSystemPrompt(projectName, projectOverview, projectSystemPrompt, canViewCode);
+        var prompt = pruner.buildSystemPrompt(projectName, projectOverview, projectSystemPrompt, knowledgeNotes, canViewCode);
         boolean joint = ctx.projects().size() > 1;
         if (joint) {
             prompt = dev.langchain4j.data.message.SystemMessage.from(prompt.text()

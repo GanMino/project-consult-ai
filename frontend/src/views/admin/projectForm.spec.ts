@@ -1,11 +1,15 @@
 import { describe, expect, it } from 'vitest';
 import {
+  MAX_KNOWLEDGE_NOTES_CHARS,
   MAX_SYSTEM_PROMPT_CHARS,
   MAX_ZIP_UPLOAD_BYTES,
   createEmptyProjectForm,
   isProjectPollingNeeded,
+  quickPromptRow,
   submoduleBranchMap,
   submoduleBranchRow,
+  toQuickPromptPayload,
+  validateQuickPrompts,
   validateSubmoduleBranches,
   validateCreateProjectForm
 } from './projectForm';
@@ -93,5 +97,27 @@ describe('projectForm validation and polling helpers', () => {
     expect(isProjectPollingNeeded([{ status: 'PREPARING', overviewStatus: 'PENDING' }])).toBe(true);
     expect(isProjectPollingNeeded([{ status: 'READY', overviewStatus: 'ANALYZING' }])).toBe(true);
     expect(isProjectPollingNeeded([{ status: 'READY', overviewStatus: 'READY' }])).toBe(false);
+  });
+
+  it('validates knowledge notes and quick prompt rows', () => {
+    const form = createEmptyProjectForm();
+    form.name = 'Knowledge Demo';
+    form.gitUrl = 'https://git.example.com/demo.git';
+    form.knowledgeNotes = 'k'.repeat(MAX_KNOWLEDGE_NOTES_CHARS + 1);
+    expect(validateCreateProjectForm(form, true).knowledgeNotes).toBeTruthy();
+
+    form.knowledgeNotes = '业务模块说明';
+    form.quickPromptRows = [quickPromptRow('仅标题', '')];
+    expect(validateCreateProjectForm(form, true).quickPrompts).toBeTruthy();
+
+    form.quickPromptRows = [
+      quickPromptRow('  鉴权流程  ', '  说明登录鉴权  '),
+      quickPromptRow('', '')
+    ];
+    expect(validateQuickPrompts(form.quickPromptRows)).toBe('');
+    expect(toQuickPromptPayload(form.quickPromptRows)).toEqual([
+      { title: '鉴权流程', prompt: '说明登录鉴权' }
+    ]);
+    expect(validateCreateProjectForm(form, true)).toEqual({});
   });
 });

@@ -29,6 +29,10 @@
                   {{ row.citationVisibility === 'ALL' ? '代码位置：全员可见' : '代码位置：仅管理员' }}
                 </span>
                 <span v-if="row.systemPrompt" class="sk-badge is-ok">已配全局 Prompt</span>
+                <span v-if="row.knowledgeNotes" class="sk-badge is-running">已配知识说明</span>
+                <span v-if="row.quickPrompts?.length" class="sk-badge is-muted">
+                  快捷提问 {{ row.quickPrompts.length }}
+                </span>
               </div>
             </div>
           </template>
@@ -135,7 +139,7 @@
     />
 
     <!-- Create Project Drawer -->
-    <el-drawer v-model="createVisible" title="接入新工程" size="540px" destroy-on-close>
+    <el-drawer v-model="createVisible" title="接入新工程" size="560px" destroy-on-close>
       <el-form label-position="top" @submit.prevent="submitCreate($event)">
         <el-form-item label="接入方式">
           <el-radio-group v-model="createForm.sourceType">
@@ -194,6 +198,19 @@
             placeholder="约束该工程问答的口径、术语风格、输出结构等，例如：面向业务人员作答，先给结论再分点说明，避免堆砌底层实现细节"
           />
         </el-form-item>
+
+        <el-form-item label="工程补充知识 / 业务说明（可选，刷新源码不覆盖）" :error="createErrors.knowledgeNotes">
+          <el-input
+            v-model="createForm.knowledgeNotes"
+            type="textarea"
+            :rows="4"
+            maxlength="16000"
+            show-word-limit
+            placeholder="填写工程核心模块说明、数据字典/表关系、PC 与 APP API 对照说明等，模型检索源码时将优先参考，大幅减少盲翻步数"
+          />
+        </el-form-item>
+
+        <QuickPromptsEditor v-model="createForm.quickPromptRows" :error="createErrors.quickPrompts" />
 
         <template v-if="createForm.sourceType === 'GIT'">
           <el-form-item label="Git 仓库地址（仅支持 http:// / https://）" required :error="createErrors.gitUrl">
@@ -278,7 +295,7 @@
     </el-drawer>
 
     <!-- Edit Metadata Drawer -->
-    <el-drawer v-model="editVisible" title="编辑工程配置" size="520px" destroy-on-close>
+    <el-drawer v-model="editVisible" title="编辑工程配置" size="560px" destroy-on-close>
       <el-form label-position="top" @submit.prevent="submitEdit">
         <el-form-item label="工程名称" required>
           <el-input v-model="editForm.name" />
@@ -320,6 +337,19 @@
             placeholder="约束该工程问答的口径、术语风格、输出结构等，留空则不额外约束"
           />
         </el-form-item>
+
+        <el-form-item label="工程补充知识 / 业务说明（可选，刷新源码不覆盖）">
+          <el-input
+            v-model="editForm.knowledgeNotes"
+            type="textarea"
+            :rows="5"
+            maxlength="16000"
+            show-word-limit
+            placeholder="填写工程核心模块说明、数据表关系、API 对照表等；刷新代码时不会被覆盖"
+          />
+        </el-form-item>
+
+        <QuickPromptsEditor v-model="editForm.quickPromptRows" :error="editQuickPromptError" />
 
         <template v-if="editTarget?.sourceType === 'GIT'">
           <el-form-item label="父仓库分支">
@@ -420,15 +450,21 @@ import {
   type ProjectStatus
 } from '@/api/projects';
 import { sakugaFx } from '@/utils/sakuga-fx';
+import QuickPromptsEditor from './QuickPromptsEditor.vue';
 import SubmoduleBranchesEditor from './SubmoduleBranchesEditor.vue';
 import {
+  MAX_KNOWLEDGE_NOTES_CHARS,
   createEmptyProjectForm,
   isProjectPollingNeeded,
+  quickPromptRow,
   submoduleBranchMap,
   submoduleBranchRow,
+  toQuickPromptPayload,
   validateCreateProjectForm,
+  validateQuickPrompts,
   validateSubmoduleBranches,
   type CreateProjectFormState,
+  type QuickPromptRow,
   type SubmoduleBranchRow
 } from './projectForm';
 
@@ -450,11 +486,14 @@ const editVisible = ref(false);
 const editTarget = ref<AdminProjectItem | null>(null);
 const editError = ref('');
 const editBranchError = ref('');
+const editQuickPromptError = ref('');
 const editForm = reactive({
   name: '',
   description: '',
   llmConfigId: '',
   systemPrompt: '',
+  knowledgeNotes: '',
+  quickPromptRows: [] as QuickPromptRow[],
   agentMaxIterations: null as number | null,
   citationVisibility: 'ADMIN_ONLY' as CitationVisibility,
   gitBranch: '',
@@ -621,6 +660,8 @@ async function submitCreate(event?: MouseEvent): Promise<void> {
   try {
     const llmConfigId = createForm.llmConfigId || null;
     const systemPrompt = createForm.systemPrompt.trim() || null;
+    const knowledgeNotes = createForm.knowledgeNotes.trim() || null;
+    const quickPrompts = toQuickPromptPayload(createForm.quickPromptRows);
     const citationVisibility = createForm.citationVisibility;
     if (createForm.sourceType === 'DIR') {
       await createDirProjectApi({
@@ -630,7 +671,9 @@ async function submitCreate(event?: MouseEvent): Promise<void> {
         llmConfigId,
         agentMaxIterations: createForm.agentMaxIterations ?? null,
         systemPrompt,
-        citationVisibility
+        citationVisibility,
+        knowledgeNotes,
+        quickPrompts
       });
     } else if (createForm.sourceType === 'GIT') {
       await createGitProjectApi({
@@ -645,7 +688,9 @@ async function submitCreate(event?: MouseEvent): Promise<void> {
         llmConfigId,
         agentMaxIterations: createForm.agentMaxIterations ?? null,
         systemPrompt,
-        citationVisibility
+        citationVisibility,
+        knowledgeNotes,
+        quickPrompts
       });
     } else if (createForm.zipFile) {
       const fd = new FormData();
@@ -659,10 +704,25 @@ async function submitCreate(event?: MouseEvent): Promise<void> {
       if (systemPrompt) {
         fd.append('systemPrompt', systemPrompt);
       }
+      if (knowledgeNotes) {
+        fd.append('knowledgeNotes', knowledgeNotes);
+      }
       if (createForm.agentMaxIterations != null) fd.append('agentMaxIterations', String(createForm.agentMaxIterations));
       fd.append('citationVisibility', citationVisibility);
       fd.append('file', createForm.zipFile);
-      await createZipProjectApi(fd);
+      const createdZip = await createZipProjectApi(fd);
+      if (quickPrompts.length > 0) {
+        await updateProjectApi(createdZip.id, {
+          name: createdZip.name,
+          description: createdZip.description,
+          llmConfigId: createdZip.llmConfigId,
+          systemPrompt: createdZip.systemPrompt,
+          agentMaxIterations: createdZip.agentMaxIterations,
+          citationVisibility: createdZip.citationVisibility,
+          knowledgeNotes: createdZip.knowledgeNotes,
+          quickPrompts
+        });
+      }
     }
 
     if (event?.currentTarget instanceof HTMLElement) {
@@ -685,6 +745,8 @@ function openEdit(row: AdminProjectItem): void {
   editForm.llmConfigId = row.llmConfigId ?? '';
   editForm.agentMaxIterations = row.agentMaxIterations ?? null;
   editForm.systemPrompt = row.systemPrompt ?? '';
+  editForm.knowledgeNotes = row.knowledgeNotes ?? '';
+  editForm.quickPromptRows = (row.quickPrompts ?? []).map((item) => quickPromptRow(item.title, item.prompt));
   editForm.citationVisibility = row.citationVisibility ?? 'ADMIN_ONLY';
   editForm.gitBranch = row.gitBranch ?? '';
   editForm.initSubmodules = row.initSubmodules;
@@ -695,6 +757,7 @@ function openEdit(row: AdminProjectItem): void {
   editForm.clearGitCredential = false;
   editError.value = '';
   editBranchError.value = '';
+  editQuickPromptError.value = '';
   editVisible.value = true;
 }
 
@@ -702,6 +765,7 @@ async function submitEdit(): Promise<void> {
   if (!editTarget.value) return;
   editError.value = '';
   editBranchError.value = '';
+  editQuickPromptError.value = '';
   if (!editForm.name.trim()) {
     editError.value = '工程名称不能为空';
     return;
@@ -710,6 +774,12 @@ async function submitEdit(): Promise<void> {
     editError.value = '工程全局 Prompt 不能超过 8000 个字符';
     return;
   }
+  if (editForm.knowledgeNotes.trim().length > MAX_KNOWLEDGE_NOTES_CHARS) {
+    editError.value = `工程补充知识不能超过 ${MAX_KNOWLEDGE_NOTES_CHARS} 个字符`;
+    return;
+  }
+  editQuickPromptError.value = validateQuickPrompts(editForm.quickPromptRows);
+  if (editQuickPromptError.value) return;
   const syncBranches = editTarget.value.sourceType === 'GIT' && editForm.initSubmodules;
   if (syncBranches) {
     editBranchError.value = validateSubmoduleBranches(editForm.submoduleBranchRows);
@@ -723,6 +793,8 @@ async function submitEdit(): Promise<void> {
       llmConfigId: editForm.llmConfigId || null,
       agentMaxIterations: editForm.agentMaxIterations ?? null,
       systemPrompt: editForm.systemPrompt.trim() || null,
+      knowledgeNotes: editForm.knowledgeNotes.trim() || null,
+      quickPrompts: toQuickPromptPayload(editForm.quickPromptRows),
       citationVisibility: editForm.citationVisibility,
       gitBranch: editForm.gitBranch.trim() || null,
       initSubmodules: editForm.initSubmodules,

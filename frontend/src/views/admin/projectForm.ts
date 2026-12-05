@@ -1,7 +1,41 @@
-import type { CitationVisibility, ProjectSourceType } from '@/api/projects';
+import type { CitationVisibility, ProjectSourceType, QuickPromptItem } from '@/api/projects';
 
 export const MAX_ZIP_UPLOAD_BYTES = 200 * 1024 * 1024;
 export const MAX_SYSTEM_PROMPT_CHARS = 8000;
+export const MAX_KNOWLEDGE_NOTES_CHARS = 16000;
+export const MAX_QUICK_PROMPTS = 8;
+
+export interface QuickPromptRow {
+  key: symbol;
+  title: string;
+  prompt: string;
+}
+
+export function quickPromptRow(title = '', prompt = ''): QuickPromptRow {
+  return { key: Symbol(), title, prompt };
+}
+
+export function validateQuickPrompts(rows: QuickPromptRow[]): string {
+  const active = rows.filter(r => r.title.trim() || r.prompt.trim());
+  if (active.length > MAX_QUICK_PROMPTS) {
+    return `快捷提问模板最多配置 ${MAX_QUICK_PROMPTS} 条`;
+  }
+  for (const [i, row] of rows.entries()) {
+    const t = row.title.trim();
+    const p = row.prompt.trim();
+    if (!t && !p) continue;
+    if (!t || !p) return `第 ${i + 1} 条快捷提问请同时填写标题和问题内容，或删除该行`;
+    if (t.length > 40) return `第 ${i + 1} 条快捷提问标题不能超过 40 个字符`;
+    if (p.length > 2000) return `第 ${i + 1} 条快捷提问内容不能超过 2000 个字符`;
+  }
+  return '';
+}
+
+export function toQuickPromptPayload(rows: QuickPromptRow[]): QuickPromptItem[] {
+  return rows
+    .map(r => ({ title: r.title.trim(), prompt: r.prompt.trim() }))
+    .filter(r => r.title && r.prompt);
+}
 
 export interface SubmoduleBranchRow {
   key: symbol;
@@ -48,6 +82,8 @@ export interface CreateProjectFormState {
   description: string;
   llmConfigId: string;
   systemPrompt: string;
+  knowledgeNotes: string;
+  quickPromptRows: QuickPromptRow[];
   agentMaxIterations: number | null;
   citationVisibility: CitationVisibility;
   subPath: string;
@@ -67,6 +103,8 @@ export function createEmptyProjectForm(): CreateProjectFormState {
     description: '',
     llmConfigId: '',
     systemPrompt: '',
+    knowledgeNotes: '',
+    quickPromptRows: [],
     agentMaxIterations: null,
     citationVisibility: 'ADMIN_ONLY',
     subPath: '',
@@ -95,6 +133,15 @@ export function validateCreateProjectForm(
 
   if (form.systemPrompt.trim().length > MAX_SYSTEM_PROMPT_CHARS) {
     errors.systemPrompt = `工程全局 Prompt 不能超过 ${MAX_SYSTEM_PROMPT_CHARS} 个字符`;
+  }
+
+  if (form.knowledgeNotes.trim().length > MAX_KNOWLEDGE_NOTES_CHARS) {
+    errors.knowledgeNotes = `工程补充知识不能超过 ${MAX_KNOWLEDGE_NOTES_CHARS} 个字符`;
+  }
+
+  const quickPromptErr = validateQuickPrompts(form.quickPromptRows);
+  if (quickPromptErr) {
+    errors.quickPrompts = quickPromptErr;
   }
 
   if (form.sourceType === 'DIR') {

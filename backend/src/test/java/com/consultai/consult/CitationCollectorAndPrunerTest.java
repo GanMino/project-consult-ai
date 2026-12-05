@@ -85,5 +85,12 @@ class CitationCollectorAndPrunerTest {
         assertThat(open.text())
                 .contains("可验证的文件路径、行号区间")
                 .doesNotContain("工程全局输出约束");
+
+        SystemMessage withKnowledge = pruner.buildSystemPrompt(
+                "DemoProject", "概览", null, "X".repeat(13000), true
+        );
+        assertThat(withKnowledge.text())
+                .contains("## 工程补充业务与架构说明")
+                .contains("...(工程补充知识已截断)");
     }
 }

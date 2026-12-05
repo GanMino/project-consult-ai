@@ -1,6 +1,7 @@
 package com.consultai.project;
 
 import java.time.OffsetDateTime;
+import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 
@@ -29,8 +30,39 @@ public record ProjectEntity(
         OffsetDateTime createdAt,
         OffsetDateTime updatedAt,
         Integer agentMaxIterations,
-        Map<String, String> submoduleBranches
+        Map<String, String> submoduleBranches,
+        String knowledgeNotes,
+        List<QuickPromptItem> quickPrompts
 ) {
+    public ProjectEntity(
+            UUID id,
+            String name,
+            String description,
+            String sourceType,
+            String sourceRef,
+            String gitBranch,
+            boolean initSubmodules,
+            String rootPath,
+            byte[] gitCredentialEnc,
+            String status,
+            String errorMessage,
+            String overviewStatus,
+            String overviewText,
+            String overviewError,
+            UUID llmConfigId,
+            String systemPrompt,
+            String citationVisibility,
+            OffsetDateTime deletedAt,
+            OffsetDateTime createdAt,
+            OffsetDateTime updatedAt,
+            Integer agentMaxIterations,
+            Map<String, String> submoduleBranches
+    ) {
+        this(id, name, description, sourceType, sourceRef, gitBranch, initSubmodules, rootPath, gitCredentialEnc,
+                status, errorMessage, overviewStatus, overviewText, overviewError, llmConfigId, systemPrompt,
+                citationVisibility, deletedAt, createdAt, updatedAt, agentMaxIterations, submoduleBranches,
+                null, List.of());
+    }
     public static final String CITATION_ADMIN_ONLY = "ADMIN_ONLY";
     public static final String CITATION_ALL = "ALL";
 
@@ -71,7 +103,9 @@ public record ProjectEntity(
                 createdAt,
                 updatedAt,
                 agentMaxIterations,
-                submoduleBranches
+                submoduleBranches,
+                knowledgeNotes,
+                quickPrompts != null ? quickPrompts : List.of()
         );
     }
 
@@ -82,7 +116,8 @@ public record ProjectEntity(
                 description,
                 overviewStatus,
                 allowsCodeLocationsFor(userRole),
-                updatedAt
+                updatedAt,
+                quickPrompts != null ? quickPrompts : List.of()
         );
     }
 }

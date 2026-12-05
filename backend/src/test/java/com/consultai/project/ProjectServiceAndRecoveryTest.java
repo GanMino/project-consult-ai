@@ -21,6 +21,7 @@ import java.nio.file.Path;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
 import java.util.Base64;
+import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
@@ -193,7 +194,59 @@ class ProjectServiceAndRecoveryTest {
 
         verify(projectRepository).updateMetadata(
                 eq(pid), eq("p3"), eq("desc"), eq(null), eq(true), eq(null), eq(null),
-                eq("新全局约束"), eq("ALL"), eq(50), eq(Map.of())
+                eq("新全局约束"), eq("ALL"), eq(50), eq(Map.of()), eq(null), eq(List.of())
+        );
+    }
+
+    @Test
+    void validatesAndPersistsKnowledgeNotesAndQuickPrompts() throws Exception {
+        Path hostRoot = Files.createDirectories(tempDir.resolve("host-knowledge"));
+        Files.createDirectories(hostRoot.resolve("repo-k"));
+        properties.setHostProjectsRoot(hostRoot.toString());
+
+        String tooLongKnowledge = "k".repeat(16001);
+        assertThatThrownBy(() -> projectService.createDirProject(
+                new CreateDirProjectRequest("pk1", null, "repo-k", null, null, "ADMIN_ONLY", null, tooLongKnowledge, List.of())
+        )).isInstanceOf(AppException.class)
+                .extracting("code")
+                .isEqualTo("INVALID_KNOWLEDGE_NOTES");
+
+        List<QuickPromptItem> tooManyPrompts = java.util.stream.IntStream.rangeClosed(1, 9)
+                .mapToObj(i -> new QuickPromptItem("标题" + i, "问题" + i))
+                .toList();
+        assertThatThrownBy(() -> projectService.createDirProject(
+                new CreateDirProjectRequest("pk2", null, "repo-k", null, null, "ADMIN_ONLY", null, "知识", tooManyPrompts)
+        )).isInstanceOf(AppException.class)
+                .extracting("code")
+                .isEqualTo("INVALID_QUICK_PROMPTS");
+
+        assertThatThrownBy(() -> projectService.createDirProject(
+                new CreateDirProjectRequest("pk3", null, "repo-k", null, null, "ADMIN_ONLY", null, null,
+                        List.of(new QuickPromptItem("仅标题", "  ")))
+        )).isInstanceOf(AppException.class)
+                .extracting("code")
+                .isEqualTo("INVALID_QUICK_PROMPTS");
+
+        UUID pid = UUID.randomUUID();
+        ProjectEntity existing = new ProjectEntity(
+                pid, "pk4", null, "ZIP", "pk4.zip", null, true,
+                "/tmp/pk4", null, "READY", null, "READY", "ok", null,
+                null, null, ProjectEntity.CITATION_ADMIN_ONLY,
+                null, OffsetDateTime.now(ZoneOffset.UTC), OffsetDateTime.now(ZoneOffset.UTC), null, Map.of()
+        );
+        when(projectRepository.findActiveById(pid)).thenReturn(Optional.of(existing));
+
+        List<QuickPromptItem> updatedPrompts = List.of(new QuickPromptItem("  PC 转 APP ", "  如何改写  "));
+        projectService.updateProject(pid, new UpdateProjectRequest(
+                "pk4", null, null, null, null, null, null, null, null, "ALL", null, null,
+                "  核心表：t_job_ticket  ", updatedPrompts
+        ));
+
+        verify(projectRepository).updateMetadata(
+                eq(pid), eq("pk4"), eq(null), eq(null), eq(true), eq(null), eq(null),
+                eq(null), eq("ALL"), eq(null), eq(Map.of()),
+                eq("核心表：t_job_ticket"),
+                eq(List.of(new QuickPromptItem("PC 转 APP", "如何改写")))
         );
     }
 
