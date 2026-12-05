@@ -2,7 +2,7 @@ import { http } from './http';
 
 export interface CallLogItem {
   id: string;
-  callType: 'ASK' | 'TEST';
+  callType: 'ASK' | 'TEST' | 'PROMPT_GEN';
   userId: string | null;
   username: string | null;
   projectId: string | null;

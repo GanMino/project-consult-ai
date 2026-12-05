@@ -1,5 +1,19 @@
 <template>
-  <el-form-item label="快捷提问模板（可选，最多 8 条，显示在新会话空白页）" :error="error">
+  <el-form-item :error="error">
+    <template #label>
+      <div class="qp-label-row">
+        <span>快捷提问模板（可选，最多 8 条，显示在新会话空白页）</span>
+        <el-button
+          v-if="showAiAction"
+          size="small"
+          type="primary"
+          link
+          @click="$emit('ai-generate')"
+        >
+          ✦ AI 生成
+        </el-button>
+      </div>
+    </template>
     <div class="qp-list">
       <div v-for="row in rows" :key="row.key" class="qp-card">
         <div class="qp-head">
@@ -43,6 +57,11 @@ const rows = defineModel<QuickPromptRow[]>({ required: true });
 
 defineProps<{
   error?: string;
+  showAiAction?: boolean;
+}>();
+
+defineEmits<{
+  (e: 'ai-generate'): void;
 }>();
 
 function addRow(): void {
@@ -56,6 +75,12 @@ function removeRow(key: symbol): void {
 </script>
 
 <style scoped>
+.qp-label-row {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
 .qp-list {
   width: 100%;
   display: flex;

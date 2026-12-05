@@ -5,10 +5,33 @@ export type ProjectStatus = 'PREPARING' | 'READY' | 'FAILED';
 export type OverviewStatus = 'PENDING' | 'ANALYZING' | 'READY' | 'FAILED';
 export type CitationVisibility = 'ADMIN_ONLY' | 'ALL';
 export type ProjectAccessScope = 'ALL' | 'MEMBERS';
+export type PromptGenTarget = 'SYSTEM_PROMPT' | 'KNOWLEDGE_NOTES' | 'QUICK_PROMPTS';
+export type PromptGenPreset = 'BALANCED' | 'BUSINESS' | 'DEVELOPER' | 'MIGRATION';
 
 export interface QuickPromptItem {
   title: string;
   prompt: string;
+}
+
+export interface GenerateProjectPromptsPayload {
+  llmConfigId?: string | null;
+  targets?: PromptGenTarget[];
+  preset?: PromptGenPreset;
+  instruction?: string | null;
+  refineExisting?: boolean;
+  currentSystemPrompt?: string | null;
+  currentKnowledgeNotes?: string | null;
+  currentQuickPrompts?: QuickPromptItem[];
+  draftName?: string | null;
+  draftDescription?: string | null;
+}
+
+export interface GenerateProjectPromptsResult {
+  systemPrompt: string | null;
+  knowledgeNotes: string | null;
+  quickPrompts: QuickPromptItem[] | null;
+  modelName: string;
+  latencyMs: number;
 }
 
 export interface WebhookSecretResponse {
@@ -190,5 +213,18 @@ export async function manageProjectWebhookSecretApi(
 
 export async function listReadyProjectsApi(): Promise<UserProjectItem[]> {
   const { data } = await http.get<UserProjectItem[]>('/projects');
+  return data;
+}
+
+export async function generateProjectPromptsApi(
+  projectId: string | null,
+  payload: GenerateProjectPromptsPayload
+): Promise<GenerateProjectPromptsResult> {
+  const url = projectId
+    ? `/admin/projects/${projectId}/generate-prompts`
+    : '/admin/projects/generate-prompts-draft';
+  const { data } = await http.post<GenerateProjectPromptsResult>(url, payload, {
+    timeout: 120000
+  });
   return data;
 }

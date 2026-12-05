@@ -28,6 +28,7 @@ import java.util.UUID;
 import static org.hamcrest.Matchers.not;
 import static org.hamcrest.Matchers.containsString;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.when;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
@@ -60,6 +61,9 @@ class ProjectControllersTest {
     @MockitoBean
     private ProjectService projectService;
 
+    @MockitoBean
+    private ProjectPromptGeneratorService promptGeneratorService;
+
     @Test
     void userGets403OnAdminProjectEndpointsAndOnlySafeFieldsOnUserList() throws Exception {
         UUID userId = UUID.randomUUID();
@@ -69,6 +73,12 @@ class ProjectControllersTest {
 
         mockMvc.perform(get("/api/admin/projects")
                         .header(HttpHeaders.AUTHORIZATION, "Bearer " + userToken))
+                .andExpect(status().isForbidden());
+
+        mockMvc.perform(post("/api/admin/projects/generate-prompts-draft")
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + userToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"draftName\":\"Demo\"}"))
                 .andExpect(status().isForbidden());
 
         UUID projectId = UUID.randomUUID();
@@ -117,5 +127,30 @@ class ProjectControllersTest {
                         .content("{\"name\":\"bad\",\"gitUrl\":\"file:///etc/passwd\"}"))
                 .andExpect(status().isBadRequest())
                 .andExpect(jsonPath("$.code").value("INVALID_GIT_URL"));
+
+        UUID projectId = UUID.randomUUID();
+        when(promptGeneratorService.generateForProject(eq(projectId), any(), eq(adminId)))
+                .thenReturn(new GenerateProjectPromptsResponse(
+                        "先给业务结论", "## 模块", List.of(new QuickPromptItem("鉴权", "梳理鉴权流程")), "gpt-4o", 420L
+                ));
+        when(promptGeneratorService.generateForDraft(any(), eq(adminId)))
+                .thenReturn(new GenerateProjectPromptsResponse(
+                        "草稿全局 Prompt", null, List.of(), "gpt-4o", 310L
+                ));
+
+        mockMvc.perform(post("/api/admin/projects/" + projectId + "/generate-prompts")
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + adminToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"targets\":[\"SYSTEM_PROMPT\"],\"preset\":\"BUSINESS\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.systemPrompt").value("先给业务结论"))
+                .andExpect(jsonPath("$.modelName").value("gpt-4o"));
+
+        mockMvc.perform(post("/api/admin/projects/generate-prompts-draft")
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + adminToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"draftName\":\"Demo\",\"targets\":[\"SYSTEM_PROMPT\"]}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.systemPrompt").value("草稿全局 Prompt"));
     }
 }

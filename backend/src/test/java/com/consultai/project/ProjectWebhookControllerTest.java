@@ -57,6 +57,9 @@ class ProjectWebhookControllerTest {
     @MockitoBean
     private ProjectService projectService;
 
+    @MockitoBean
+    private ProjectPromptGeneratorService promptGeneratorService;
+
     @Test
     void allowsPublicWebhookEndpointWithoutJwtAndRejectsInvalidSignature() throws Exception {
         UUID projectId = UUID.randomUUID();

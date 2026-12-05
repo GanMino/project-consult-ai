@@ -44,6 +44,7 @@
           <el-select v-model="filter.callType" clearable placeholder="全部类型">
             <el-option label="问答 (ASK)" value="ASK" />
             <el-option label="连通测试 (TEST)" value="TEST" />
+            <el-option label="提示词生成 (PROMPT_GEN)" value="PROMPT_GEN" />
           </el-select>
 
           <el-select v-model="filter.status" clearable placeholder="全部状态">
@@ -115,8 +116,8 @@
 
         <el-table-column label="类型" width="95">
           <template #default="{ row }">
-            <span :class="['sk-badge', row.callType === 'ASK' ? 'is-running' : 'is-muted']">
-              {{ row.callType === 'ASK' ? '问答' : '测试' }}
+            <span :class="['sk-badge', row.callType === 'ASK' ? 'is-running' : row.callType === 'PROMPT_GEN' ? 'is-warn' : 'is-muted']">
+              {{ row.callType === 'ASK' ? '问答' : row.callType === 'PROMPT_GEN' ? '提示词' : '测试' }}
             </span>
           </template>
         </el-table-column>

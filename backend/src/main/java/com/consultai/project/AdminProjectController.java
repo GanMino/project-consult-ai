@@ -1,8 +1,10 @@
 package com.consultai.project;
 
+import com.consultai.auth.AuthenticatedUser;
 import jakarta.validation.Valid;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
+import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
@@ -28,9 +30,14 @@ import java.util.UUID;
 public class AdminProjectController {
 
     private final ProjectService projectService;
+    private final ProjectPromptGeneratorService promptGeneratorService;
 
-    public AdminProjectController(ProjectService projectService) {
+    public AdminProjectController(
+            ProjectService projectService,
+            ProjectPromptGeneratorService promptGeneratorService
+    ) {
         this.projectService = projectService;
+        this.promptGeneratorService = promptGeneratorService;
     }
 
     @GetMapping
@@ -102,6 +109,23 @@ public class AdminProjectController {
             @RequestPart("file") MultipartFile file
     ) {
         return projectService.refreshZipProject(id, file);
+    }
+
+    @PostMapping("/generate-prompts-draft")
+    public GenerateProjectPromptsResponse generatePromptsDraft(
+            @Valid @RequestBody GenerateProjectPromptsRequest request,
+            @AuthenticationPrincipal AuthenticatedUser operator
+    ) {
+        return promptGeneratorService.generateForDraft(request, operator != null ? operator.id() : null);
+    }
+
+    @PostMapping("/{id}/generate-prompts")
+    public GenerateProjectPromptsResponse generatePromptsForProject(
+            @PathVariable UUID id,
+            @Valid @RequestBody(required = false) GenerateProjectPromptsRequest request,
+            @AuthenticationPrincipal AuthenticatedUser operator
+    ) {
+        return promptGeneratorService.generateForProject(id, request, operator != null ? operator.id() : null);
     }
 
     @DeleteMapping("/{id}")

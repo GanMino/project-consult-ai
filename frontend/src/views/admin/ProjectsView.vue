@@ -223,7 +223,31 @@
             :precision="0" :controls="false" :value-on-clear="null" placeholder="跟随系统默认" />
           <p class="field-hint">留空使用系统默认值{{ capabilities.defaultAgentMaxIterations ? '（' + capabilities.defaultAgentMaxIterations + ' 轮）' : '' }}。</p>
         </el-form-item>
-        <el-form-item label="工程全局 Prompt（可选，约束文案输出）" :error="createErrors.systemPrompt">
+
+        <div class="ai-assist-banner">
+          <div class="ai-assist-info">
+            <span class="ai-assist-title">不想手写提示词？</span>
+            <span class="field-hint">根据工程名称与描述自动生成全局 Prompt、补充知识草稿和快捷提问</span>
+          </div>
+          <el-button
+            size="small"
+            type="primary"
+            plain
+            @click="openPromptGenerator('create', ['SYSTEM_PROMPT', 'KNOWLEDGE_NOTES', 'QUICK_PROMPTS'])"
+          >
+            ✦ AI 一键生成
+          </el-button>
+        </div>
+
+        <el-form-item :error="createErrors.systemPrompt">
+          <template #label>
+            <div class="field-label-row">
+              <span>工程全局 Prompt（可选，约束文案输出）</span>
+              <el-button size="small" type="primary" link @click="openPromptGenerator('create', ['SYSTEM_PROMPT'])">
+                ✦ AI 生成
+              </el-button>
+            </div>
+          </template>
           <el-input
             v-model="createForm.systemPrompt"
             type="textarea"
@@ -234,7 +258,15 @@
           />
         </el-form-item>
 
-        <el-form-item label="工程补充知识 / 业务说明（可选，刷新源码不覆盖）" :error="createErrors.knowledgeNotes">
+        <el-form-item :error="createErrors.knowledgeNotes">
+          <template #label>
+            <div class="field-label-row">
+              <span>工程补充知识 / 业务说明（可选，刷新源码不覆盖）</span>
+              <el-button size="small" type="primary" link @click="openPromptGenerator('create', ['KNOWLEDGE_NOTES'])">
+                ✦ AI 生成
+              </el-button>
+            </div>
+          </template>
           <el-input
             v-model="createForm.knowledgeNotes"
             type="textarea"
@@ -245,7 +277,12 @@
           />
         </el-form-item>
 
-        <QuickPromptsEditor v-model="createForm.quickPromptRows" :error="createErrors.quickPrompts" />
+        <QuickPromptsEditor
+          v-model="createForm.quickPromptRows"
+          :error="createErrors.quickPrompts"
+          show-ai-action
+          @ai-generate="openPromptGenerator('create', ['QUICK_PROMPTS'])"
+        />
 
         <template v-if="createForm.sourceType === 'GIT'">
           <el-form-item label="Git 仓库地址（仅支持 http:// / https://）" required :error="createErrors.gitUrl">
@@ -389,7 +426,31 @@
             :precision="0" :controls="false" :value-on-clear="null" placeholder="跟随系统默认" />
           <p class="field-hint">留空使用系统默认值{{ capabilities.defaultAgentMaxIterations ? '（' + capabilities.defaultAgentMaxIterations + ' 轮）' : '' }}。</p>
         </el-form-item>
-        <el-form-item label="工程全局 Prompt（可选，约束文案输出）">
+
+        <div class="ai-assist-banner">
+          <div class="ai-assist-info">
+            <span class="ai-assist-title">✦ 提示词 AI 助手</span>
+            <span class="field-hint">自动结合工程技术栈/目录概览生成或润色配置，应用后需保存修改</span>
+          </div>
+          <el-button
+            size="small"
+            type="primary"
+            plain
+            @click="openPromptGenerator('edit', ['SYSTEM_PROMPT', 'KNOWLEDGE_NOTES', 'QUICK_PROMPTS'])"
+          >
+            ✦ AI 一键生成 / 润色
+          </el-button>
+        </div>
+
+        <el-form-item>
+          <template #label>
+            <div class="field-label-row">
+              <span>工程全局 Prompt（可选，约束文案输出）</span>
+              <el-button size="small" type="primary" link @click="openPromptGenerator('edit', ['SYSTEM_PROMPT'])">
+                ✦ AI 生成
+              </el-button>
+            </div>
+          </template>
           <el-input
             v-model="editForm.systemPrompt"
             type="textarea"
@@ -400,7 +461,15 @@
           />
         </el-form-item>
 
-        <el-form-item label="工程补充知识 / 业务说明（可选，刷新源码不覆盖）">
+        <el-form-item>
+          <template #label>
+            <div class="field-label-row">
+              <span>工程补充知识 / 业务说明（可选，刷新源码不覆盖）</span>
+              <el-button size="small" type="primary" link @click="openPromptGenerator('edit', ['KNOWLEDGE_NOTES'])">
+                ✦ AI 生成
+              </el-button>
+            </div>
+          </template>
           <el-input
             v-model="editForm.knowledgeNotes"
             type="textarea"
@@ -411,7 +480,12 @@
           />
         </el-form-item>
 
-        <QuickPromptsEditor v-model="editForm.quickPromptRows" :error="editQuickPromptError" />
+        <QuickPromptsEditor
+          v-model="editForm.quickPromptRows"
+          :error="editQuickPromptError"
+          show-ai-action
+          @ai-generate="openPromptGenerator('edit', ['QUICK_PROMPTS'])"
+        />
 
         <template v-if="editTarget?.sourceType === 'GIT'">
           <el-form-item label="父仓库分支">
@@ -534,6 +608,20 @@
         </p>
       </div>
     </el-drawer>
+
+    <PromptAiGeneratorDialog
+      v-model="promptGenVisible"
+      :project-id="promptGenMode === 'edit' ? (editTarget?.id ?? null) : null"
+      :project-name="promptGenMode === 'edit' ? editForm.name : createForm.name"
+      :project-description="promptGenMode === 'edit' ? editForm.description : createForm.description"
+      :has-overview="promptGenMode === 'edit' && Boolean(editTarget?.overviewText)"
+      :llm-config-id="(promptGenMode === 'edit' ? editForm.llmConfigId : createForm.llmConfigId) || null"
+      :initial-targets="promptGenTargets"
+      :current-system-prompt="promptGenMode === 'edit' ? editForm.systemPrompt : createForm.systemPrompt"
+      :current-knowledge-notes="promptGenMode === 'edit' ? editForm.knowledgeNotes : createForm.knowledgeNotes"
+      :current-quick-prompts="toQuickPromptPayload(promptGenMode === 'edit' ? editForm.quickPromptRows : createForm.quickPromptRows)"
+      @apply="applyGeneratedPrompts"
+    />
   </section>
 </template>
 
@@ -562,9 +650,11 @@ import {
   type ProjectAccessScope,
   type ProjectCapabilities,
   type ProjectSourceType,
-  type ProjectStatus
+  type ProjectStatus,
+  type PromptGenTarget
 } from '@/api/projects';
 import { sakugaFx } from '@/utils/sakuga-fx';
+import PromptAiGeneratorDialog, { type ApplyGeneratedPromptsEvent } from './PromptAiGeneratorDialog.vue';
 import QuickPromptsEditor from './QuickPromptsEditor.vue';
 import SubmoduleBranchesEditor from './SubmoduleBranchesEditor.vue';
 import {
@@ -594,6 +684,10 @@ const saving = ref(false);
 const webhookLoading = ref(false);
 const generatedWebhookSecret = ref('');
 const refreshingId = ref<string | null>(null);
+
+const promptGenVisible = ref(false);
+const promptGenMode = ref<'create' | 'edit'>('edit');
+const promptGenTargets = ref<PromptGenTarget[]>(['SYSTEM_PROMPT', 'KNOWLEDGE_NOTES', 'QUICK_PROMPTS']);
 
 const createVisible = ref(false);
 const createForm = reactive<CreateProjectFormState>(createEmptyProjectForm());
@@ -1048,6 +1142,32 @@ function openOverviewDrawer(row: AdminProjectItem): void {
   overviewVisible.value = true;
 }
 
+function openPromptGenerator(mode: 'create' | 'edit', targets: PromptGenTarget[]): void {
+  promptGenMode.value = mode;
+  promptGenTargets.value = [...targets];
+  promptGenVisible.value = true;
+}
+
+function applyGeneratedPrompts(payload: ApplyGeneratedPromptsEvent): void {
+  const targetForm = promptGenMode.value === 'edit' ? editForm : createForm;
+  if (payload.systemPrompt !== undefined) {
+    targetForm.systemPrompt = payload.systemPrompt;
+  }
+  if (payload.knowledgeNotes !== undefined) {
+    targetForm.knowledgeNotes = payload.knowledgeNotes;
+  }
+  if (payload.quickPrompts !== undefined) {
+    const incoming = payload.quickPrompts.map(item => quickPromptRow(item.title, item.prompt));
+    if (payload.quickPromptMode === 'append') {
+      const existing = targetForm.quickPromptRows.filter(r => r.title.trim() || r.prompt.trim());
+      targetForm.quickPromptRows = [...existing, ...incoming].slice(0, 8);
+    } else {
+      targetForm.quickPromptRows = incoming.slice(0, 8);
+    }
+  }
+  ElMessage.success('AI 生成的提示词已填入表单，请检查并点击保存');
+}
+
 async function handleDelete(row: AdminProjectItem): Promise<void> {
   const detail =
     row.sourceType === 'DIR'
@@ -1180,6 +1300,38 @@ onUnmounted(() => {
   color: var(--muted);
   font-size: 12px;
   line-height: 1.45;
+}
+
+.ai-assist-banner {
+  margin-bottom: 14px;
+  padding: 10px 12px;
+  border: 1.5px solid var(--line);
+  border-radius: 10px;
+  background: var(--panel-alt);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.ai-assist-info {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  flex: 1 1 220px;
+}
+
+.ai-assist-title {
+  font-size: 13px;
+  font-weight: 800;
+}
+
+.field-label-row {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
 }
 
 .submodule-switch {
