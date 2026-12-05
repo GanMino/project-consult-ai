@@ -10,59 +10,64 @@
     </header>
 
     <div class="sk-panel-sm filter-card">
-      <div class="filter-grid">
-        <el-select v-model="filter.userId" clearable placeholder="全部用户">
-          <el-option
-            v-for="u in users"
-            :key="u.id"
-            :label="u.username"
-            :value="u.id"
-          />
-        </el-select>
+      <div class="filter-stack">
+        <div class="filter-fields">
+          <el-select v-model="filter.userId" clearable placeholder="全部用户">
+            <el-option
+              v-for="u in users"
+              :key="u.id"
+              :label="u.username"
+              :value="u.id"
+            />
+          </el-select>
 
-        <el-select v-model="filter.projectId" clearable placeholder="全部工程">
-          <el-option
-            v-for="p in projects"
-            :key="p.id"
-            :label="p.name"
-            :value="p.id"
-          />
-        </el-select>
+          <el-select v-model="filter.projectId" clearable placeholder="全部工程">
+            <el-option
+              v-for="p in projects"
+              :key="p.id"
+              :label="p.name"
+              :value="p.id"
+            />
+          </el-select>
 
-        <el-select v-model="filter.configId" clearable placeholder="全部模型配置">
-          <el-option
-            v-for="c in configs"
-            :key="c.id"
-            :label="`${c.name} (${c.modelName})`"
-            :value="c.id"
-          />
-        </el-select>
+          <el-select v-model="filter.configId" clearable placeholder="全部模型配置">
+            <el-option
+              v-for="c in configs"
+              :key="c.id"
+              :label="`${c.name} (${c.modelName})`"
+              :value="c.id"
+            />
+          </el-select>
 
-        <el-input v-model="filter.modelName" clearable placeholder="按模型名关键字筛选" @keyup.enter="handleSearch" />
+          <el-input v-model="filter.modelName" clearable placeholder="按模型名关键字筛选" @keyup.enter="handleSearch" />
 
-        <el-select v-model="filter.callType" clearable placeholder="全部类型">
-          <el-option label="问答 (ASK)" value="ASK" />
-          <el-option label="连通测试 (TEST)" value="TEST" />
-        </el-select>
+          <el-select v-model="filter.callType" clearable placeholder="全部类型">
+            <el-option label="问答 (ASK)" value="ASK" />
+            <el-option label="连通测试 (TEST)" value="TEST" />
+          </el-select>
 
-        <el-select v-model="filter.status" clearable placeholder="全部状态">
-          <el-option label="成功 (SUCCESS)" value="SUCCESS" />
-          <el-option label="达到输出上限 (TRUNCATED)" value="TRUNCATED" />
-          <el-option label="失败 (FAILED)" value="FAILED" />
-        </el-select>
+          <el-select v-model="filter.status" clearable placeholder="全部状态">
+            <el-option label="成功 (SUCCESS)" value="SUCCESS" />
+            <el-option label="达到输出上限 (TRUNCATED)" value="TRUNCATED" />
+            <el-option label="失败 (FAILED)" value="FAILED" />
+          </el-select>
+        </div>
 
-        <el-date-picker
-          v-model="filter.timeRange"
-          type="datetimerange"
-          range-separator="至"
-          start-placeholder="开始时间"
-          end-placeholder="结束时间"
-          class="date-range-picker"
-        />
+        <div class="filter-bottom">
+          <div class="filter-date-wrap">
+            <el-date-picker
+              v-model="filter.timeRange"
+              type="datetimerange"
+              range-separator="至"
+              start-placeholder="开始时间"
+              end-placeholder="结束时间"
+            />
+          </div>
 
-        <div class="filter-actions">
-          <el-button type="primary" @click="handleSearch">查询</el-button>
-          <el-button @click="handleReset">重置</el-button>
+          <div class="filter-actions">
+            <el-button type="primary" @click="handleSearch">查询</el-button>
+            <el-button @click="handleReset">重置</el-button>
+          </div>
         </div>
       </div>
     </div>
@@ -367,6 +372,8 @@ onMounted(() => {
   display: flex;
   flex-direction: column;
   gap: 16px;
+  min-width: 0;
+  max-width: 100%;
 }
 
 .page-header {
@@ -390,29 +397,87 @@ onMounted(() => {
 
 .filter-card {
   padding: 14px;
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
 }
 
-.filter-grid {
+.filter-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+}
+
+.filter-fields {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(180px, 1fr));
+  grid-template-columns: repeat(6, minmax(0, 1fr));
   gap: 10px;
   align-items: center;
 }
 
-.date-range-picker {
-  grid-column: span 2;
+.filter-fields > * {
+  min-width: 0;
+  width: 100%;
+}
+
+.filter-bottom {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.filter-date-wrap {
+  flex: 1 1 320px;
+  max-width: 440px;
+  min-width: 0;
+}
+
+.filter-date-wrap :deep(.el-date-editor) {
   width: 100% !important;
+  max-width: 100%;
+  box-sizing: border-box;
 }
 
 .filter-actions {
   display: flex;
+  align-items: center;
   gap: 8px;
+  flex-shrink: 0;
+  margin-left: auto;
 }
 
 .stats-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
+  grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: 12px;
+}
+
+@media (max-width: 1200px) {
+  .filter-fields {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 960px) {
+  .stats-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 780px) {
+  .filter-fields {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 540px) {
+  .filter-fields,
+  .stats-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
 }
 
 .stat-card {
